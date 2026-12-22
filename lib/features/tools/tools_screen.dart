@@ -12,6 +12,7 @@ import '../operations/operations_ui.dart';
 import '../search/search_screen.dart';
 import '../transfer/wifi_transfer_screen.dart';
 import 'trash_screen.dart';
+import '../vault/vault_screen.dart';
 
 class ToolsScreen extends ConsumerWidget {
   const ToolsScreen({super.key});
@@ -27,6 +28,13 @@ class ToolsScreen extends ConsumerWidget {
         crossAxisSpacing: 12,
         mainAxisSpacing: 12,
         children: [
+          _Tool(
+            icon: Icons.lock_outline_rounded,
+            title: 'Coffre',
+            subtitle: 'Fichiers secrets, chiffrés',
+            color: AppColors.reading,
+            onTap: () => openVault(context),
+          ),
           _Tool(
             icon: Icons.cleaning_services_rounded,
             title: 'Nettoyage',

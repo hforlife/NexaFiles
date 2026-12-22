@@ -4,4 +4,6 @@
     <external-path name="external" path="." />
     <!-- Removable volumes (SD cards) live outside the primary external storage. -->
     <root-path name="volumes" path="/storage" />
+    <!-- Decrypted vault copies, shared on request; removed when it locks. -->
+    <cache-path name="vault" path="vault_open/" />
 </paths>

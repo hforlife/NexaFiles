@@ -776,6 +776,15 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                 _actions(controller).compress(controller.selectedEntries);
               },
             ),
+            ListTile(
+              leading: const Icon(Icons.lock_outline_rounded),
+              title: const Text('Mettre au coffre'),
+              onTap: () async {
+                Navigator.pop(context);
+                await _actions(controller).toVault(controller.selectedEntries);
+                controller.clearSelection();
+              },
+            ),
             if (controller.selectedEntries.length == 1 &&
                 isExtractable(controller.selectedEntries.first))
               ListTile(

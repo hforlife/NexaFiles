@@ -45,6 +45,7 @@ Future<void> openFile(
   List<StorageEntry> siblings = const [],
   String? title,
   String? formatHint,
+  bool private = false,
 }) async {
   if (_Opening.active) return;
   final busy = _Opening(context, entry.displayName);
@@ -57,6 +58,7 @@ Future<void> openFile(
       siblings: siblings,
       title: title,
       formatHint: formatHint,
+      private: private,
     );
   } finally {
     busy.close();
@@ -172,6 +174,7 @@ Future<void> _openFile(
   List<StorageEntry> siblings = const [],
   String? title,
   String? formatHint,
+  bool private = false,
 }) async {
   final storage = ref.read(storageRepositoryProvider);
   final source = storage.sourceFor(entry);
@@ -238,15 +241,18 @@ Future<void> _openFile(
   final session = await adapter.open(source, detected);
   final db = ref.read(databaseProvider), id = '${entry.uri}';
   final name = title ?? entry.displayName;
-  await db.recordRecent(
-    id: id,
-    uri: id,
-    name: entry.displayName,
-    format: detected.content.name,
-    mime: entry.mimeType,
-    size: entry.size,
-  );
-  ref.read(recentOpenEpochProvider.notifier).state++;
+  // Vault files leave no trace: no recents, no covers, no notification.
+  if (!private) {
+    await db.recordRecent(
+      id: id,
+      uri: id,
+      name: entry.displayName,
+      format: detected.content.name,
+      mime: entry.mimeType,
+      size: entry.size,
+    );
+    ref.read(recentOpenEpochProvider.notifier).state++;
+  }
   if (!context.mounted) {
     await session.dispose();
     return;
@@ -266,7 +272,11 @@ Future<void> _openFile(
     case DocxReaderSession s:
       screen = DocxReaderScreen(session: s, storage: storage);
     case ComicReaderSession s:
-      unawaited(ComicCoverService(CacheManager(), db).ensureCover(id, s.pages));
+      if (!private) {
+        unawaited(
+          ComicCoverService(CacheManager(), db).ensureCover(id, s.pages),
+        );
+      }
       screen = ComicReaderScreen(
         session: s,
         database: db,
@@ -274,7 +284,7 @@ Future<void> _openFile(
         title: name,
       );
     case PdfReaderSession s:
-      unawaited(covers.ensurePdf(id, s));
+      if (!private) unawaited(covers.ensurePdf(id, s));
       screen = PdfReaderScreen(
         session: s,
         database: db,
@@ -282,7 +292,7 @@ Future<void> _openFile(
         title: name,
       );
     case EpubReaderSession s:
-      unawaited(covers.ensureEpub(id, s));
+      if (!private) unawaited(covers.ensureEpub(id, s));
       screen = EpubReaderScreen(session: s, database: db, itemId: id);
     case TextReaderSession s:
       screen = TextReaderScreen(
@@ -290,7 +300,10 @@ Future<void> _openFile(
         database: db,
         itemId: id,
         title: name,
-        file: entry.uri.scheme == 'file' ? File(entry.uri.toFilePath()) : null,
+        // A vault copy is read-only: edits would not reach the vault.
+        file: entry.uri.scheme == 'file' && !private
+            ? File(entry.uri.toFilePath())
+            : null,
       );
     case ImageReaderSession s:
       final images = siblingsWhere(
@@ -303,7 +316,9 @@ Future<void> _openFile(
         storage: storage,
         initialIndex: images.indexWhere((e) => e.uri == entry.uri),
       );
-    case MediaReaderSession s when s.kind == ContentKind.audio:
+    // The app-wide player would show the title in a notification and
+    // outlive the vault: vault audio plays in the screen below instead.
+    case MediaReaderSession s when s.kind == ContentKind.audio && !private:
       // Audio goes to the app-wide player: it keeps playing when the
       // screen is minimised to the mini player.
       await s.dispose();
@@ -331,10 +346,12 @@ Future<void> _openFile(
             (path: e.uri.toFilePath(), name: e.displayName),
         ],
         initialIndex: videos.indexWhere((e) => e.uri == entry.uri),
-        onOpenExternal: (path) => storage.openExternal(
-          Uri.file(path),
-          mimeType: mimeTypeFor(path) ?? 'video/*',
-        ),
+        onOpenExternal: private
+            ? null
+            : (path) => storage.openExternal(
+                Uri.file(path),
+                mimeType: mimeTypeFor(path) ?? 'video/*',
+              ),
       );
     default:
       await session.dispose();

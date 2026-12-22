@@ -1,4 +1,4 @@
-/// Human readable size, e.g. `12.3 Mo`.
+/// Human readable size, e.g. `12,3 Mo`.
 String formatBytes(int? bytes) {
   if (bytes == null || bytes < 0) return 'Taille inconnue';
   if (bytes < 1024) return '$bytes o';
@@ -21,3 +21,9 @@ String fallbackTitle(String name) {
 /// « 1 élément », « 3 éléments »: [word] and [plural] (default: word + s).
 String countOf(int n, String word, [String? plural]) =>
     '$n ${n > 1 ? (plural ?? '${word}s') : word}';
+
+/// « 22/12/2026 à 12:30 ».
+String formatDateTime(DateTime d) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(d.day)}/${two(d.month)}/${d.year} à ${two(d.hour)}:${two(d.minute)}';
+}

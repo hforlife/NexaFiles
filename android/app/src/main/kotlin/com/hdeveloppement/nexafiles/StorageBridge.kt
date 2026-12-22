@@ -396,7 +396,8 @@ class StorageBridge(private val activity: Activity, messenger: BinaryMessenger) 
         }
     }
 
-    private fun thumbnail(file: File): ByteArray? {
+    /** Also used by the vault, for the preview kept encrypted with each file. */
+    internal fun thumbnail(file: File): ByteArray? {
         val mime = mimeOf(file) ?: return null
         val bitmap: Bitmap? = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

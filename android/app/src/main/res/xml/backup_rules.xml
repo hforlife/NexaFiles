@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. The vault stays out of backups: its key never
+     leaves this phone, so a restored copy could not be opened. -->
+<full-backup-content>
+    <exclude domain="file" path="vault/" />
+</full-backup-content>

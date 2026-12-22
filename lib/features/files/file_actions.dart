@@ -28,6 +28,7 @@ import 'files_controller.dart';
 import '../home/home_link.dart';
 import '../library/library_visibility.dart';
 import '../operations/operations_controller.dart';
+import '../vault/vault_actions.dart';
 
 /// Archives NexaFiles can extract (comic archives included).
 bool isExtractable(StorageEntry entry) =>
@@ -59,6 +60,7 @@ List<FileActionSpec> fileActionSpecs(
     if (file) ('open', Icons.open_in_new_rounded, 'Ouvrir avec…'),
     if (file) ('share', Icons.ios_share_rounded, 'Partager'),
     ('rename', Icons.edit_outlined, 'Renommer'),
+    ('vault', Icons.lock_outline_rounded, 'Mettre au coffre'),
     if (!file)
       (
         'shortcut',
@@ -178,6 +180,8 @@ class FileActions {
         await browse(entry);
       case 'compress':
         await compress([entry]);
+      case 'vault':
+        await toVault([entry]);
       case 'shortcut':
         final ok = await HomeLink.pinFolder(
           entry.uri.toFilePath(),
@@ -191,6 +195,10 @@ class FileActions {
     }
     return true;
   }
+
+  /// Encrypted into the vault, removed from their folder.
+  Future<void> toVault(List<StorageEntry> entries) =>
+      moveToVault(context, ref, entries, onChanged: onChanged);
 
   Future<void> share(List<StorageEntry> entries) async {
     final files = [
