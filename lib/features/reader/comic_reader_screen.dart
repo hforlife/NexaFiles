@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -87,6 +88,60 @@ ImageProvider comicPageImage(
         );
 }
 
+/// Where a page of [image] size sits in [box] for [fit]: its display size,
+/// and the axis it scrolls along when it is larger than the screen (width
+/// fit: tall pages scroll down; height fit: wide pages scroll sideways).
+({Size size, Axis? scroll}) comicPageLayout(
+  Size image,
+  Size box,
+  ComicFitMode fit,
+) {
+  if (image.isEmpty || box.isEmpty) return (size: box, scroll: null);
+  switch (fit) {
+    case ComicFitMode.width:
+      final size = Size(box.width, box.width * image.height / image.width);
+      return (
+        size: size,
+        scroll: size.height > box.height + .5 ? Axis.vertical : null,
+      );
+    case ComicFitMode.height:
+      final size = Size(box.height * image.width / image.height, box.height);
+      return (
+        size: size,
+        scroll: size.width > box.width + .5 ? Axis.horizontal : null,
+      );
+    case ComicFitMode.free:
+      final scale = [
+        box.width / image.width,
+        box.height / image.height,
+      ].reduce((a, b) => a < b ? a : b);
+      return (size: image * scale, scroll: null);
+  }
+}
+
+final _imageSizes = Expando<Size>();
+
+/// Pixel size of an encoded page, read from its header (no full decode).
+Future<Size> comicImageSize(Uint8List bytes) async {
+  final known = _imageSizes[bytes];
+  if (known != null) return known;
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  try {
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final size = Size(
+      descriptor.width.toDouble(),
+      descriptor.height.toDouble(),
+    );
+    descriptor.dispose();
+    return _imageSizes[bytes] = size;
+  } finally {
+    buffer.dispose();
+  }
+}
+
+/// Height over width assumed for pages not read yet (A4).
+const _defaultAspect = 1.414;
+
 class ComicReaderScreen extends StatefulWidget {
   const ComicReaderScreen({
     super.key,
@@ -112,6 +167,13 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
   PageController? pageController;
   ScrollController? scrollController;
   Timer? saveTimer;
+
+  /// Height / width of the pages measured so far, for the vertical mode
+  /// where every page keeps its real proportions.
+  final _aspects = <int, double>{};
+
+  /// Page shown by the slider while it is dragged; jumps on release only.
+  int? _scrub;
   @override
   void initState() {
     super.initState();
@@ -148,9 +210,9 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
       }
     }
     pageController = PageController(initialPage: _viewIndexForPage(page));
-    scrollController = ScrollController(initialScrollOffset: page * 600.0)
-      ..addListener(_verticalProgress);
-    if (mounted) setState(() => loading = false);
+    if (!mounted) return;
+    scrollController = _verticalController();
+    setState(() => loading = false);
     _preload();
   }
 
@@ -163,17 +225,57 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
   int get _viewCount => mode == ComicReadingMode.doublePage
       ? (count <= 1 ? count : 1 + ((count - 1) / 2).ceil())
       : count;
-  void _verticalProgress() {
-    if (scrollController == null || !scrollController!.hasClients) return;
-    final viewport = scrollController!.position.viewportDimension;
-    if (viewport > 0) {
-      _setPage(
-        (scrollController!.offset / viewport)
-            .round()
-            .clamp(0, (count - 1).clamp(0, count))
-            .toInt(),
-      );
+  double get _width => MediaQuery.sizeOf(context).width;
+  double get _knownAspect =>
+      _aspects.isEmpty ? _defaultAspect : _aspects.values.first;
+  double _extent(int index) => _width * (_aspects[index] ?? _knownAspect);
+
+  /// Scroll offset of the top of [index] in the vertical mode.
+  double _verticalOffset(int index) {
+    var offset = 0.0;
+    for (var i = 0; i < index && i < count; i++) {
+      offset += _extent(i);
     }
+    return offset;
+  }
+
+  ScrollController _verticalController() =>
+      ScrollController(initialScrollOffset: _verticalOffset(page))
+        ..addListener(_verticalProgress);
+
+  /// The page crossing the upper third of the screen is the current one.
+  void _verticalProgress() {
+    final controller = scrollController;
+    if (controller == null || !controller.hasClients) return;
+    final mark = controller.offset + controller.position.viewportDimension / 3;
+    var top = 0.0, index = 0;
+    while (index < count - 1 && top + _extent(index) <= mark) {
+      top += _extent(index);
+      index++;
+    }
+    _setPage(index);
+  }
+
+  /// A page's real size is known: keep what is on screen in place when a
+  /// page above it changes height.
+  void _measured(int index, Size size) {
+    if (!mounted || size.isEmpty) return;
+    final aspect = size.height / size.width;
+    final old = _aspects[index];
+    if (old != null && (old - aspect).abs() < .001) return;
+    final before = _extent(index);
+    setState(() => _aspects[index] = aspect);
+    final controller = scrollController;
+    if (mode != ComicReadingMode.vertical ||
+        controller == null ||
+        !controller.hasClients ||
+        index >= page) {
+      return;
+    }
+    final delta = _extent(index) - before;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (controller.hasClients) controller.jumpTo(controller.offset + delta);
+    });
   }
 
   void _setPage(int value) {
@@ -301,17 +403,13 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
       );
     }
     if (mode == ComicReadingMode.vertical) {
-      return NotificationListener<ScrollNotification>(
-        onNotification: (_) => false,
-        child: ListView.builder(
-          controller: scrollController,
-          cacheExtent: MediaQuery.sizeOf(context).height * 2,
-          itemCount: count,
-          itemBuilder: (_, i) => SizedBox(
-            height: MediaQuery.sizeOf(context).height,
-            child: _page(i),
-          ),
-        ),
+      // Webtoon style: each page at full width and its own height.
+      return ListView.builder(
+        controller: scrollController,
+        cacheExtent: MediaQuery.sizeOf(context).height * 2,
+        itemCount: count,
+        itemExtentBuilder: (i, _) => _extent(i),
+        itemBuilder: (_, i) => _page(i, fit: ComicFitMode.free),
       );
     }
     return PageView.builder(
@@ -331,12 +429,15 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
     );
   }
 
-  Widget _page(int index) => _Page(
+  Widget _page(int index, {ComicFitMode? fit}) => _Page(
+    key: ValueKey(index),
     source: widget.session.pages,
     index: index,
-    fit: fit,
+    fit: fit ?? this.fit,
+    reverse: direction == ComicReadingDirection.rightToLeft,
     doubleTapZoom: prefs.doubleTapZoom,
     onZoomChanged: _zoomChanged,
+    onSize: (size) => _measured(index, size),
   );
 
   Widget _spread(int index) {
@@ -410,10 +511,20 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
                           direction == ComicReadingDirection.rightToLeft
                           ? TextDirection.rtl
                           : TextDirection.ltr,
+                      // Jumps once released: following every step of the
+                      // drag would decode each page on the way.
                       child: Slider(
-                        value: count <= 1 ? 0 : page.toDouble(),
+                        value: count <= 1 ? 0 : (_scrub ?? page).toDouble(),
                         max: (count - 1).clamp(1, count).toDouble(),
-                        onChanged: count > 1 ? (v) => _jump(v.round()) : null,
+                        onChanged: count > 1
+                            ? (v) => setState(() => _scrub = v.round())
+                            : null,
+                        onChangeEnd: count > 1
+                            ? (v) {
+                                setState(() => _scrub = null);
+                                _jump(v.round());
+                              }
+                            : null,
                       ),
                     ),
                   ),
@@ -423,7 +534,7 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
                     onPressed: page + 1 < count ? () => _step(1) : null,
                     icon: const Icon(Icons.chevron_right_rounded),
                   ),
-                  ReaderPageChip(label: '${page + 1} / $count'),
+                  ReaderPageChip(label: '${(_scrub ?? page) + 1} / $count'),
                 ],
               ),
             ),
@@ -480,7 +591,7 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
     _setPage(target);
     if (mode == ComicReadingMode.vertical) {
       scrollController?.animateTo(
-        target * MediaQuery.sizeOf(context).height,
+        _verticalOffset(target),
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
       );
@@ -611,20 +722,19 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
     ComicReadingDirection? direction,
     ComicFitMode? fit,
   }) {
-    final watch = Stopwatch()..start();
+    final toVertical = mode == ComicReadingMode.vertical && this.mode != mode;
     setState(() {
       this.mode = mode ?? this.mode;
       this.direction = direction ?? this.direction;
       this.fit = fit ?? this.fit;
       pageController?.dispose();
       pageController = PageController(initialPage: _viewIndexForPage(page));
+      if (toVertical) {
+        // Lands on the page being read, not the one the book opened at.
+        scrollController?.dispose();
+        scrollController = _verticalController();
+      }
     });
-    assert(() {
-      debugPrint(
-        '[PERF] reader preference visual update = ${watch.elapsedMilliseconds} ms',
-      );
-      return true;
-    }());
     unawaited(
       widget.database.saveReaderPreferences(
         widget.itemId,
@@ -632,6 +742,15 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
         this.direction.name,
         this.fit.name,
       ),
+    );
+    // Also the new default: other comics open the same way, unless they
+    // were given their own settings.
+    unawaited(
+      SharedPreferences.getInstance().then((p) async {
+        await p.setString('comic.default.mode', this.mode.name);
+        await p.setString('comic.default.direction', this.direction.name);
+        await p.setString('comic.default.fit', this.fit.name);
+      }),
     );
   }
 
@@ -652,22 +771,51 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
   };
 }
 
-class _Page extends StatelessWidget {
+class _Page extends StatefulWidget {
   const _Page({
+    super.key,
     required this.source,
     required this.index,
     required this.fit,
+    required this.reverse,
     required this.doubleTapZoom,
     required this.onZoomChanged,
+    required this.onSize,
   });
   final ComicPageSource source;
   final int index;
   final ComicFitMode fit;
+
+  /// Manga: a page wider than the screen starts on its right side.
+  final bool reverse;
   final bool doubleTapZoom;
   final ValueChanged<bool> onZoomChanged;
+  final ValueChanged<Size> onSize;
   @override
-  Widget build(BuildContext context) => FutureBuilder<ComicPage>(
-    future: source.getPage(index),
+  State<_Page> createState() => _PageState();
+}
+
+class _PageState extends State<_Page> {
+  late Future<(ComicPage, Size)> page = _load();
+
+  Future<(ComicPage, Size)> _load() async {
+    final value = await widget.source.getPage(widget.index);
+    final size = await comicImageSize(value.bytes);
+    widget.onSize(size);
+    return (value, size);
+  }
+
+  @override
+  void didUpdateWidget(_Page old) {
+    super.didUpdateWidget(old);
+    if (old.index != widget.index || old.source != widget.source) {
+      page = _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<(ComicPage, Size)>(
+    future: page,
     builder: (_, snapshot) {
       if (snapshot.hasError) {
         return const Center(
@@ -683,11 +831,14 @@ class _Page extends StatelessWidget {
           child: CircularProgressIndicator(color: Colors.white38),
         );
       }
+      final (value, size) = snapshot.data!;
       return _ZoomComicImage(
-        bytes: snapshot.data!.bytes,
-        fit: fit,
-        doubleTapZoom: doubleTapZoom,
-        onZoomChanged: onZoomChanged,
+        bytes: value.bytes,
+        imageSize: size,
+        fit: widget.fit,
+        reverse: widget.reverse,
+        doubleTapZoom: widget.doubleTapZoom,
+        onZoomChanged: widget.onZoomChanged,
       );
     },
   );
@@ -696,13 +847,16 @@ class _Page extends StatelessWidget {
 class _ZoomComicImage extends StatefulWidget {
   const _ZoomComicImage({
     required this.bytes,
+    required this.imageSize,
     required this.fit,
+    required this.reverse,
     required this.doubleTapZoom,
     required this.onZoomChanged,
   });
   final Uint8List bytes;
+  final Size imageSize;
   final ComicFitMode fit;
-  final bool doubleTapZoom;
+  final bool reverse, doubleTapZoom;
   final ValueChanged<bool> onZoomChanged;
   @override
   State<_ZoomComicImage> createState() => _ZoomComicImageState();
@@ -747,35 +901,48 @@ class _ZoomComicImageState extends State<_ZoomComicImage> {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) => GestureDetector(
-      // Registered only when enabled: a double-tap recognizer makes every
-      // single tap wait for the double-tap timeout before turning the page.
-      onDoubleTapDown: widget.doubleTapZoom
-          ? (d) => _doubleTapAt = d.localPosition
-          : null,
-      onDoubleTap: widget.doubleTapZoom ? _toggleZoom : null,
-      child: InteractiveViewer(
-        transformationController: controller,
-        minScale: 1,
-        maxScale: 5,
-        child: Center(
-          child: Image(
-            image: comicPageImage(
-              widget.bytes,
-              box: constraints.biggest,
-              pixelRatio: MediaQuery.devicePixelRatioOf(context),
-              fit: widget.fit,
-            ),
-            fit: switch (widget.fit) {
-              ComicFitMode.width => BoxFit.fitWidth,
-              ComicFitMode.height => BoxFit.fitHeight,
-              ComicFitMode.free => BoxFit.contain,
-            },
-            gaplessPlayback: true,
-            filterQuality: FilterQuality.medium,
-          ),
+    builder: (context, constraints) {
+      final box = constraints.biggest;
+      final layout = comicPageLayout(widget.imageSize, box, widget.fit);
+      Widget page = Image(
+        image: comicPageImage(
+          widget.bytes,
+          // Same decode size as the reader's preloading: a cache hit.
+          box: widget.fit == ComicFitMode.free ? box : layout.size,
+          pixelRatio: MediaQuery.devicePixelRatioOf(context),
+          fit: widget.fit == ComicFitMode.height
+              ? ComicFitMode.height
+              : ComicFitMode.width,
         ),
-      ),
-    ),
+        width: layout.size.width,
+        height: layout.size.height,
+        fit: BoxFit.fill,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
+      );
+      // Larger than the screen: it scrolls along that axis (taps still
+      // turn pages); otherwise it is centred.
+      page = layout.scroll == null
+          ? Center(child: page)
+          : SingleChildScrollView(
+              scrollDirection: layout.scroll!,
+              reverse: layout.scroll == Axis.horizontal && widget.reverse,
+              child: page,
+            );
+      return GestureDetector(
+        // Registered only when enabled: a double-tap recognizer makes every
+        // single tap wait for the double-tap timeout before turning the page.
+        onDoubleTapDown: widget.doubleTapZoom
+            ? (d) => _doubleTapAt = d.localPosition
+            : null,
+        onDoubleTap: widget.doubleTapZoom ? _toggleZoom : null,
+        child: InteractiveViewer(
+          transformationController: controller,
+          minScale: 1,
+          maxScale: 5,
+          child: SizedBox.fromSize(size: box, child: page),
+        ),
+      );
+    },
   );
 }

@@ -22,6 +22,7 @@ import '../archives/archive_creator.dart';
 import '../archives/archive_extraction_service.dart';
 import 'destination_picker.dart';
 import 'file_operation_service.dart';
+import 'file_rules.dart';
 import 'file_tiles.dart';
 import 'files_controller.dart';
 import '../home/home_link.dart';
@@ -220,6 +221,74 @@ class FileActions {
     });
   }
 
+  /// Copies or moves [sources] to a folder picked by the user, as a
+  /// background operation; [onChanged] runs when it is done.
+  Future<void> transfer(
+    List<StorageEntry> sources, {
+    required bool move,
+  }) async {
+    if (sources.isEmpty) return;
+    final target = await Navigator.push<Uri>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DestinationPicker(
+          storage: ref.read(storageRepositoryProvider),
+          roots: ref.read(filesControllerProvider).roots,
+        ),
+      ),
+    );
+    if (target == null) return;
+    final policy = await _conflictDialog();
+    if (policy == null) return;
+    final count = sources.length;
+    ref
+        .read(operationsProvider)
+        .start(
+          kind: move ? OperationKind.move : OperationKind.copy,
+          title:
+              '${move ? 'Déplacement' : 'Copie'} de '
+              '${count == 1 ? '« ${sources.first.displayName} »' : '$count éléments'}',
+          destination: target,
+          run: (token) =>
+              FileOperationService(ref.read(storageRepositoryProvider))
+                  .transfer(
+                    sources: sources,
+                    destination: target,
+                    move: move,
+                    conflict: policy,
+                    cancellation: token,
+                  )
+                  .map(
+                    (p) => OperationProgress(
+                      done: p.completed,
+                      total: p.total,
+                      current: p.currentName,
+                      finished: p.done,
+                    ),
+                  ),
+          onDone: onChanged,
+        );
+  }
+
+  Future<ConflictPolicy?> _conflictDialog() => showDialog<ConflictPolicy>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: const Text('En cas de conflit'),
+      children: [
+        for (final item in const [
+          (ConflictPolicy.keepBoth, 'Conserver les deux'),
+          (ConflictPolicy.replace, 'Remplacer'),
+          (ConflictPolicy.skip, 'Ignorer'),
+          (ConflictPolicy.cancel, 'Annuler l’opération'),
+        ])
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, item.$1),
+            child: Text(item.$2),
+          ),
+      ],
+    ),
+  );
+
   /// Moves [entries] to the trash of their volume; offers a permanent
   /// delete for what cannot be trashed.
   Future<void> delete(List<StorageEntry> entries) async {
@@ -233,8 +302,9 @@ class FileActions {
                   ? 'Mettre « ${entries.first.displayName} » à la corbeille ?'
                   : 'Mettre ${entries.length} éléments à la corbeille ?',
             ),
-            content: const Text(
-              'Vous pourrez les restaurer depuis Outils › Corbeille.',
+            content: Text(
+              'Vous pourrez ${entries.length == 1 ? 'le' : 'les'} '
+              'restaurer depuis Outils › Corbeille.',
             ),
             actions: [
               TextButton(
@@ -269,10 +339,17 @@ class FileActions {
           await showDialog<bool>(
             context: context,
             builder: (c) => AlertDialog(
-              title: Text('${failed.length} élément(s) non déplaçable(s)'),
-              content: const Text(
-                'Ces éléments ne peuvent pas aller dans la corbeille. Les '
-                'supprimer définitivement ?',
+              title: Text(
+                failed.length == 1
+                    ? '« ${failed.first.displayName} » ne peut pas aller '
+                          'à la corbeille'
+                    : '${failed.length} éléments ne peuvent pas aller '
+                          'à la corbeille',
+              ),
+              content: Text(
+                failed.length == 1
+                    ? 'Le supprimer définitivement ?'
+                    : 'Les supprimer définitivement ?',
               ),
               actions: [
                 TextButton(
@@ -295,7 +372,15 @@ class FileActions {
     }
     await LibraryVisibility.hideRemoved(ref, entries);
     await onChanged();
-    _message('$moved élément(s) traité(s)');
+    _message(
+      moved == 0
+          ? 'Rien n’a été supprimé'
+          : moved == 1 && entries.length == 1 && failed.isEmpty
+          ? '« ${entries.first.displayName} » mis à la corbeille'
+          : failed.isEmpty
+          ? '${countOf(moved, 'élément')} mis à la corbeille'
+          : '${countOf(moved, 'élément')} supprimé${moved > 1 ? 's' : ''}',
+    );
   }
 
   /// Removes [entries] without asking: to the trash of their volume, or

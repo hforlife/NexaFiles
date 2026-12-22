@@ -42,9 +42,16 @@ private class Style(args: Map<*, *>) {
 
     fun css(paginated: Boolean): String {
         val (fg, bg) = when (theme) { "dark" -> "#e8e8e8" to "#171717"; "sepia" -> "#4b382a" to "#fff3d6"; else -> "#202124" to "#ffffff" }
+        // Books style their own paragraphs (p{line-height:1.2;color:#333;
+        // font-family:…}): set on body alone, the reader's choices lost to
+        // them, and dark mode could leave dark text on a dark page. Text
+        // elements are forced too; code keeps its monospace font.
+        val text = "p,div,span,li,dd,dt,blockquote,td,th,h1,h2,h3,h4,h5,h6,a,em,i,b,strong,small,sup,sub,section,article"
         val base = "html,body{color:$fg!important;background:$bg!important;}" +
-            "body{line-height:$lineHeight!important;font-family:$font;}" +
-            "a{color:inherit!important;}"
+            "body{line-height:$lineHeight!important;font-family:$font!important;}" +
+            "body :is($text){color:inherit!important;background-color:transparent!important;" +
+            "font-family:inherit!important;line-height:inherit!important;}" +
+            "pre,code,kbd,samp{font-family:monospace!important;}"
         if (!paginated) return base + "body{padding:0 ${margin}px!important;}img,svg{max-width:100%!important;height:auto!important;}"
         val v = 28
         return base +
@@ -71,8 +78,18 @@ private const val ENGINE = """
   window.nexaRelayout=function(f){measure();page=f<0?count-1:Math.min(count-1,Math.floor(f*count+1e-6));show();};
   window.nexaNext=function(){if(page<count-1){page++;show();}else{NexaBridge.edge(1);}};
   window.nexaPrev=function(){if(page>0){page--;show();}else{NexaBridge.edge(-1);}};
-  window.nexaStyle=function(css){var f=page/count;document.getElementById('nexa-style').textContent=css;setTimeout(function(){nexaRelayout(f);},60);};
-  function start(){nexaRelayout(__INITIAL__);ready=true;}
+  /* A new size or font reflows the chapter over several frames (longer on
+     slow phones): wait until the width stops changing before counting the
+     pages again, or the page count and position come out wrong. */
+  function settle(f){var last=-1,stable=0,frames=0;
+    (function tick(){var w=document.documentElement.scrollWidth;
+      stable=(w===last)?stable+1:0;last=w;frames++;
+      if(stable>=3||frames>90){nexaRelayout(f);}else{requestAnimationFrame(tick);}})();}
+  window.nexaStyle=function(css){var f=page/count;document.getElementById('nexa-style').textContent=css;settle(f);};
+  window.nexaSettle=function(){settle(page/count);};
+  function start(){nexaRelayout(__INITIAL__);ready=true;
+    /* Web fonts and images can change the layout after "load". */
+    if(document.fonts&&document.fonts.ready){document.fonts.ready.then(function(){settle(page/count);});}}
   if(document.readyState==='complete'){start();}else{window.addEventListener('load',start);}
   window.addEventListener('resize',function(){if(ready){nexaRelayout(page/count);}});
 })();
@@ -106,6 +123,8 @@ private class EpubWebView(context: Context, messenger: BinaryMessenger, id: Int,
                 "load" -> load(call.argument<String>("path")!!, call.argument<Double>("fraction") ?: 0.0)
                 "style" -> {
                     style = Style(call.arguments as Map<*, *>)
+                    // textZoom alone reflows the page too: set it before the
+                    // CSS so a single settle pass counts the final layout.
                     view.settings.textZoom = style.textZoom
                     val css = org.json.JSONObject.quote(style.css(paginated))
                     view.evaluateJavascript(if (paginated) "nexaStyle($css)" else "document.getElementById('nexa-style').textContent=$css", null)

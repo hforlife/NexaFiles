@@ -12,6 +12,7 @@ import '../../core/formats/format_detector.dart';
 import '../../core/platform/providers.dart';
 import '../../core/readers/document_adapters.dart';
 import '../../core/readers/media_adapters.dart';
+import '../../core/storage/mime_types.dart';
 import '../../core/storage/storage_entry.dart';
 import '../archives/archive_browser_screen.dart';
 import '../files/files_controller.dart';
@@ -33,10 +34,141 @@ import 'media_reader_screens.dart';
 /// they become the image gallery or the audio queue. [formatHint] is a
 /// previously detected format, used when the bytes alone are ambiguous.
 /// Throws when the file cannot be read; callers report the error.
+///
+/// Preparing a book (extraction, indexing) can take a moment: an
+/// « Ouverture… » indicator appears if it does, and taps meanwhile are
+/// ignored instead of opening the file twice.
 Future<void> openFile(
   BuildContext context,
   WidgetRef ref,
   StorageEntry entry, {
+  List<StorageEntry> siblings = const [],
+  String? title,
+  String? formatHint,
+}) async {
+  if (_Opening.active) return;
+  final busy = _Opening(context, entry.displayName);
+  try {
+    await _openFile(
+      context,
+      ref,
+      entry,
+      busy,
+      siblings: siblings,
+      title: title,
+      formatHint: formatHint,
+    );
+  } finally {
+    busy.close();
+  }
+}
+
+/// Blocks taps and, past a short delay, shows what is being opened.
+class _Opening {
+  _Opening(BuildContext context, String name) {
+    active = true;
+    _entry = OverlayEntry(builder: (_) => _OpeningOverlay(name: name));
+    Overlay.of(context, rootOverlay: true).insert(_entry!);
+  }
+  static bool active = false;
+  OverlayEntry? _entry;
+
+  /// Before showing the reader (or another app): idempotent.
+  void close() {
+    _entry?.remove();
+    _entry = null;
+    active = false;
+  }
+}
+
+class _OpeningOverlay extends StatefulWidget {
+  const _OpeningOverlay({required this.name});
+  final String name;
+  @override
+  State<_OpeningOverlay> createState() => _OpeningOverlayState();
+}
+
+class _OpeningOverlayState extends State<_OpeningOverlay> {
+  bool visible = false;
+  Timer? timer;
+
+  /// Quick opens show nothing at all: no flash.
+  @override
+  void initState() {
+    super.initState();
+    timer = Timer(
+      const Duration(milliseconds: 150),
+      () => setState(() => visible = true),
+    );
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Stack(
+      children: [
+        const ModalBarrier(dismissible: false, color: Colors.transparent),
+        Center(
+          child: AnimatedOpacity(
+            opacity: visible ? 1 : 0,
+            duration: const Duration(milliseconds: 150),
+            child: Material(
+              elevation: 6,
+              borderRadius: BorderRadius.circular(18),
+              color: theme.colorScheme.surface,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 24, 16),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 280),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox.square(
+                        dimension: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                      const SizedBox(width: 16),
+                      Flexible(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Ouverture…',
+                              style: theme.textTheme.titleSmall,
+                            ),
+                            Text(
+                              widget.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+Future<void> _openFile(
+  BuildContext context,
+  WidgetRef ref,
+  StorageEntry entry,
+  _Opening busy, {
   List<StorageEntry> siblings = const [],
   String? title,
   String? formatHint,
@@ -65,6 +197,7 @@ Future<void> openFile(
     );
     if (detected.content == ContentKind.archive) {
       if (!context.mounted) return archive.close();
+      busy.close();
       await Navigator.push(
         context,
         MaterialPageRoute(
@@ -94,6 +227,7 @@ Future<void> openFile(
 
   final adapter = ref.read(readerRegistryProvider).find(detected);
   if (adapter == null || _externalKinds.contains(detected.content)) {
+    busy.close();
     await storage.openExternal(
       entry.uri,
       mimeType: _externalMime(detected) ?? entry.mimeType,
@@ -181,16 +315,25 @@ Future<void> openFile(
           for (final e in songs) MediaTrack('${e.uri}', e.displayName),
         ], songs.indexWhere((e) => e.uri == entry.uri).clamp(0, songs.length)),
       );
+      busy.close();
       if (context.mounted) await openAudioPlayer(context);
       return;
     case MediaReaderSession s:
       unawaited(ref.read(audioPlayerProvider).pause());
+      final videos = siblingsWhere(
+        (e) => (e.mimeType ?? '').startsWith('video/'),
+      );
       screen = VideoReaderScreen(
         session: s,
         title: name,
-        onOpenExternal: () => storage.openExternal(
-          entry.uri,
-          mimeType: entry.mimeType ?? 'video/*',
+        playlist: [
+          for (final e in videos)
+            (path: e.uri.toFilePath(), name: e.displayName),
+        ],
+        initialIndex: videos.indexWhere((e) => e.uri == entry.uri),
+        onOpenExternal: (path) => storage.openExternal(
+          Uri.file(path),
+          mimeType: mimeTypeFor(path) ?? 'video/*',
         ),
       );
     default:
@@ -201,6 +344,7 @@ Future<void> openFile(
     await session.dispose();
     return;
   }
+  busy.close();
   await Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
 }
 

@@ -1491,7 +1491,7 @@ class _CollectionsSheet extends ConsumerWidget {
                       ListTile(
                         leading: const Icon(Icons.collections_bookmark),
                         title: Text(item.name),
-                        subtitle: Text('${item.itemCount} élément(s)'),
+                        subtitle: Text(countOf(item.itemCount, 'élément')),
                         trailing: PopupMenuButton<String>(
                           onSelected: (v) async {
                             if (v == 'rename') {

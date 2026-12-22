@@ -435,8 +435,23 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     }
   }
 
+  /// Saved at each change: closing the app with the sheet open (or
+  /// leaving the book) keeps what was chosen.
+  Future<void> _persistStyle() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('epub.fontSize', fontSize);
+    await prefs.setDouble('epub.lineHeight', lineHeight);
+    await prefs.setDouble('epub.margin', margin);
+    await prefs.setString('epub.font', font);
+    await prefs.setString('epub.theme', theme.name);
+  }
+
   Future<void> _settings() async {
-    void apply() => channel?.invokeMethod('style', _style);
+    void apply() {
+      channel?.invokeMethod('style', _style);
+      unawaited(_persistStyle());
+    }
+
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -537,11 +552,6 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
         },
       ),
     );
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('epub.fontSize', fontSize);
-    await prefs.setDouble('epub.lineHeight', lineHeight);
-    await prefs.setDouble('epub.margin', margin);
-    await prefs.setString('epub.font', font);
-    await prefs.setString('epub.theme', theme.name);
+    await _persistStyle();
   }
 }

@@ -9,12 +9,14 @@ class MainActivity : FlutterActivity() {
     private lateinit var archiveBridge: ArchiveBridge
     private lateinit var operationsBridge: OperationsBridge
     private var homeBridge: HomeBridge? = null
+    private lateinit var displayBridge: DisplayBridge
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         storageBridge = StorageBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         archiveBridge = ArchiveBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         operationsBridge = OperationsBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         homeBridge = HomeBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        displayBridge = DisplayBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.platformViewsController.registry.registerViewFactory("nexa_file/epub", EpubWebViewFactory(flutterEngine.dartExecutor.binaryMessenger))
     }
 

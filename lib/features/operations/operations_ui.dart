@@ -287,6 +287,10 @@ class _OperationsListenerState extends ConsumerState<OperationsListener> {
       ..showSnackBar(
         SnackBar(
           content: Text(text),
+          // With an action, Flutter keeps a snackbar until it is dismissed;
+          // this one is only a notice and must go away by itself.
+          persist: false,
+          duration: const Duration(seconds: 6),
           action: job.state == OperationState.done && job.destination != null
               ? SnackBarAction(
                   label: 'Ouvrir',
