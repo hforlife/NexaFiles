@@ -6,6 +6,9 @@ import android.os.Handler
 import android.os.Looper
 import com.github.junrar.Archive
 import com.github.junrar.rarfile.FileHeader
+import me.zhanghai.android.libarchive.Archive as LibArchive
+import me.zhanghai.android.libarchive.ArchiveEntry
+import me.zhanghai.android.libarchive.ArchiveException
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -14,6 +17,8 @@ import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -83,6 +88,106 @@ class ArchiveBridge(private val context: Context, messenger: BinaryMessenger) {
             }
         }
         override fun close() = archive.close()
+    }
+
+    /**
+     * RAR5, which junrar cannot read, through libarchive. Its reader only goes
+     * forward: the index is built once, then each read walks the headers again
+     * to the entry (skipping an entry is a seek in the file, not a decode).
+     */
+    private inner class LibArchiveSession(private val file: File, private val password: String?) : Session {
+        private val encryptedNames = mutableSetOf<String>()
+        override val entries: List<Map<String, Any?>>
+
+        init {
+            val found = mutableListOf<Triple<String, Long, Boolean>>()
+            pass { archive ->
+                while (true) {
+                    val entry = LibArchive.readNextHeader(archive)
+                    if (entry == 0L) break
+                    val name = nameOf(entry)
+                    val encrypted = ArchiveEntry.isEncrypted(entry)
+                    if (encrypted) encryptedNames += name
+                    found += Triple(name, if (ArchiveEntry.sizeIsSet(entry)) ArchiveEntry.size(entry) else -1L,
+                        ArchiveEntry.filetype(entry) == ArchiveEntry.AE_IFDIR)
+                }
+            }
+            // No packed size per entry: each one gets its share of the
+            // archive, as for 7z, for the compression-ratio check.
+            val total = found.sumOf { maxOf(it.second, 0L) }
+            val bytes = file.length()
+            entries = found.map { (name, size, directory) ->
+                val share = if (total > 0 && size > 0) maxOf(1L, (bytes.toDouble() * size / total).toLong()) else 0L
+                mapOf("name" to name, "size" to size, "compressedSize" to share,
+                    "directory" to directory, "encrypted" to (name in encryptedNames))
+            }
+        }
+
+        private fun nameOf(entry: Long): String =
+            ArchiveEntry.pathnameUtf8(entry) ?: String(ArchiveEntry.pathname(entry) ?: ByteArray(0), Charsets.UTF_8)
+
+        /** Opens the archive for one walk through its headers. */
+        private fun <T> pass(block: (Long) -> T): T {
+            val archive = LibArchive.readNew()
+            try {
+                LibArchive.readSupportFilterAll(archive)
+                LibArchive.readSupportFormatAll(archive)
+                password?.let { LibArchive.readAddPassphrase(archive, it.toByteArray()) }
+                LibArchive.readOpenFileName(archive, file.path.toByteArray(), 64 * 1024)
+                return block(archive)
+            } catch (e: ArchiveException) {
+                throw java.io.IOException(e.message ?: "Archive illisible", e)
+            } finally {
+                LibArchive.readFree(archive)
+            }
+        }
+
+        private fun copy(name: String, out: OutputStream, limit: Long) = pass { archive ->
+            var entry = LibArchive.readNextHeader(archive)
+            while (entry != 0L && nameOf(entry) != name) entry = LibArchive.readNextHeader(archive)
+            if (entry == 0L) error("Entrée absente")
+            val buffer = ByteBuffer.allocateDirect(256 * 1024)
+            val chunk = ByteArray(buffer.capacity())
+            var written = 0L
+            try {
+                while (true) {
+                    buffer.clear()
+                    LibArchive.readData(archive, buffer)
+                    buffer.flip()
+                    val n = buffer.remaining()
+                    if (n == 0) break
+                    written += n
+                    require(written <= limit) { "Entrée trop volumineuse pour être lue en mémoire" }
+                    buffer.get(chunk, 0, n)
+                    out.write(chunk, 0, n)
+                }
+            } catch (e: ArchiveException) {
+                // libarchive cannot decrypt RAR5 at all.
+                if (name in encryptedNames) error("Archive RAR5 chiffrée : non prise en charge")
+                throw e
+            }
+        }
+
+        override fun read(name: String): ByteArray =
+            ByteArrayOutputStream().use { out -> copy(name, out, maxInMemoryEntry); out.toByteArray() }
+
+        override fun extractTo(name: String, output: File) {
+            output.outputStream().buffered().use { out -> copy(name, out, Long.MAX_VALUE) }
+        }
+
+        override fun close() {}
+    }
+
+    /** RAR4 with junrar (passwords), RAR5 and anything junrar refuses with libarchive. */
+    private fun openRar(file: File, password: String?): Session {
+        val head = ByteArray(8).also { buf -> file.inputStream().use { it.read(buf) } }
+        val rar5 = head.contentEquals(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00))
+        if (rar5) return LibArchiveSession(file, password)
+        return try {
+            RarSession(file, password)
+        } catch (e: com.github.junrar.exception.RarException) {
+            try { LibArchiveSession(file, password) } catch (_: Exception) { throw e }
+        }
     }
 
     private inner class SevenZipSession(file: File, password: String?) : Session {
@@ -156,7 +261,7 @@ class ArchiveBridge(private val context: Context, messenger: BinaryMessenger) {
             val file = materialize(Uri.parse(call.argument<String>("uri")!!))
             val password = call.argument<String>("password")
             val session = when (call.argument<String>("format")) {
-                "rar" -> RarSession(file, password)
+                "rar" -> openRar(file, password)
                 "sevenZip" -> SevenZipSession(file, password)
                 else -> error("Format natif non pris en charge")
             }

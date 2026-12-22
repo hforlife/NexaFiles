@@ -8,7 +8,7 @@ import '../../shared/formatters.dart';
 class AppDatabase extends GeneratedDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _open());
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
   @override
   Iterable<TableInfo<Table, Object?>> get allTables => const [];
   @override
@@ -113,6 +113,29 @@ class AppDatabase extends GeneratedDatabase {
         );
         await customStatement('DROP TABLE IF EXISTS library_roots');
       }
+      if (from < 6) {
+        // Titles made from file names by the old rule (« [@Chan] A   B »)
+        // are made again by the new one; titles read from books stay.
+        String legacy(String name) {
+          final dot = name.lastIndexOf('.');
+          final v = (dot > 0 ? name.substring(0, dot) : name)
+              .replaceAll(RegExp(r'[_-]+'), ' ')
+              .trim();
+          return v.isEmpty ? name : v;
+        }
+
+        final rows = await customSelect(
+          'SELECT id,display_name,title FROM library_items',
+        ).get();
+        for (final r in rows) {
+          final name = r.read<String>('display_name');
+          if (r.readNullable<String>('title') != legacy(name)) continue;
+          await customStatement('UPDATE library_items SET title=? WHERE id=?', [
+            fallbackTitle(name),
+            r.read<String>('id'),
+          ]);
+        }
+      }
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
@@ -158,6 +181,16 @@ class AppDatabase extends GeneratedDatabase {
     });
   }
 
+  /// Title and author read from the book itself (EPUB metadata,
+  /// ComicInfo.xml): they replace the name derived from the file.
+  Future<void> setBookMetadata(
+    String itemId, {
+    String? title,
+    String? author,
+  }) => customStatement(
+    'UPDATE library_items SET title=COALESCE(?,title),author=COALESCE(?,author) WHERE id=?',
+    [title, author, itemId],
+  );
   Future<void> updateCover(String itemId, String key) => customStatement(
     'UPDATE library_items SET cover_cache_key=? WHERE id=?',
     [key, itemId],
@@ -229,7 +262,8 @@ class AppDatabase extends GeneratedDatabase {
 
   Future<List<ContinueReadingRecord>> continueReading() async =>
       (await customSelect(
-            "SELECT l.id,l.source_uri,l.display_name,l.detected_format,l.mime_type,l.size,l.cover_cache_key,p.locator_json,p.fraction,p.updated_at FROM reading_progress p JOIN library_items l ON l.id=p.item_id WHERE l.unavailable=0 AND l.detected_format IN ('comic','pdf','epub','text','markdown') ORDER BY p.updated_at DESC LIMIT 30",
+            // Finished books (95 %, as in the library) are not « resumed ».
+            "SELECT l.id,l.source_uri,l.display_name,l.title,l.detected_format,l.mime_type,l.size,l.cover_cache_key,p.locator_json,p.fraction,p.updated_at FROM reading_progress p JOIN library_items l ON l.id=p.item_id WHERE l.unavailable=0 AND l.detected_format IN ('comic','pdf','epub','text','markdown') AND p.fraction < 0.95 AND COALESCE(l.reading_status,'') <> 'finished' ORDER BY p.updated_at DESC LIMIT 30",
           ).get())
           .map(
             (r) => ContinueReadingRecord(
@@ -240,6 +274,7 @@ class AppDatabase extends GeneratedDatabase {
               mime: r.readNullable('mime_type'),
               size: r.readNullable('size'),
               coverKey: r.readNullable('cover_cache_key'),
+              title: r.readNullable('title'),
               locator: r.read('locator_json'),
               fraction: r.readNullable<double>('fraction') ?? 0,
               updatedAt: DateTime.fromMillisecondsSinceEpoch(
@@ -504,11 +539,12 @@ class ContinueReadingRecord {
     this.mime,
     this.size,
     this.coverKey,
+    this.title,
   });
   final String id, uri, name, format, locator;
   final double fraction;
   final DateTime updatedAt;
-  final String? mime, coverKey;
+  final String? mime, coverKey, title;
   final int? size;
 }
 

@@ -5,6 +5,7 @@ import '../cache/cache_manager.dart';
 import '../comics/comic_reader_adapter.dart';
 import '../database/app_database.dart';
 import '../formats/detected_format.dart';
+import '../formats/format_detector.dart';
 import '../readers/document_adapters.dart';
 import '../readers/reader_core.dart';
 import '../storage/storage_entry.dart';
@@ -32,10 +33,18 @@ class LibraryScanProgress {
 }
 
 class LibraryScanner {
-  LibraryScanner(this.storage, this.database, {this.readers});
+  LibraryScanner(
+    this.storage,
+    this.database, {
+    this.readers,
+    this.onCoverSaved,
+  });
   final StorageRepository storage;
   final AppDatabase database;
   final ReaderRegistry? readers;
+
+  /// Covers are made after the scan, one by one: the library shows each.
+  final void Function()? onCoverSaved;
   Future<void> _coverTail = Future.value();
   Stream<LibraryScanProgress> scan(
     LibraryRootRecord root, {
@@ -148,14 +157,11 @@ class LibraryScanner {
       if (meta.coverBytes != null) await _saveCover(entry, meta.coverBytes!);
       return;
     }
-    final name = entry.displayName.toLowerCase(),
-        container = kind == ContentKind.epub || name.endsWith('.cbz')
-            ? ContainerFormat.zip
-            : name.endsWith('.cbr')
-            ? ContainerFormat.rar
-            : name.endsWith('.cb7')
-            ? ContainerFormat.sevenZip
-            : ContainerFormat.none,
+    // From the first bytes: a ".cbz" may really be a RAR.
+    final container = FormatDetector.containerOf(
+          await storage.readPrefix(entry.uri),
+          entry.displayName,
+        ),
         session = await readers!.open(
           storage.sourceFor(entry),
           DetectedFormat(container: container, content: kind, confidence: 1),
@@ -172,6 +178,14 @@ class LibraryScanner {
       bytes = data?.buffer.asUint8List();
       frame.image.dispose();
       codec.dispose();
+      final info = await session.info();
+      if (info != null) {
+        await database.setBookMetadata(
+          '${entry.uri}',
+          title: info.displayTitle,
+          author: info.writer,
+        );
+      }
     }
     if (bytes != null) await _saveCover(entry, bytes);
     await session.dispose();
@@ -182,6 +196,7 @@ class LibraryScanner {
         file = File('${dir.path}/${stableHash('${entry.uri}')}.png');
     await file.writeAsBytes(bytes);
     await database.updateCover('${entry.uri}', file.path);
+    onCoverSaved?.call();
   }
 }
 

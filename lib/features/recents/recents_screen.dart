@@ -18,19 +18,21 @@ final continueReadingProvider =
     FutureProvider.autoDispose<List<ContinueReadingRecord>>((ref) async {
       ref.watch(recentOpenEpochProvider);
       final db = ref.read(databaseProvider);
-      return _existing(db, await db.continueReading(), (e) => e.uri);
+      return keepExisting(db, await db.continueReading(), (e) => e.uri);
     });
 final recentsProvider = FutureProvider.autoDispose<List<RecentRecord>>((
   ref,
 ) async {
   ref.watch(recentOpenEpochProvider);
   final db = ref.read(databaseProvider);
-  return _existing(db, await db.recents(), (e) => e.uri);
+  return keepExisting(db, await db.recents(), (e) => e.uri);
 });
 
 /// Drops local files deleted outside the app (another file manager, a PC…)
 /// and hides them for good, until they are opened or scanned again.
-Future<List<T>> _existing<T>(
+/// [items] whose file still exists; the others, deleted outside the app,
+/// are marked unavailable (they come back if the file does).
+Future<List<T>> keepExisting<T>(
   AppDatabase db,
   List<T> items,
   String Function(T) uriOf,

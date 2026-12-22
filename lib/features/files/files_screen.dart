@@ -38,6 +38,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   bool searching = false;
   late final AppLifecycleListener _lifecycle;
   List<StorageEntry>? _metadataFor;
+  int? _metadataEpoch;
   Future<Map<String, LibraryRecord>>? _metadata;
 
   @override
@@ -192,7 +193,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        item.name,
+                        item.title ?? fallbackTitle(item.name),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleSmall,
@@ -576,9 +577,12 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       controller.toggleSelection(e);
     }
 
-    // Queried once per listing, not on every rebuild (selection, search…).
-    if (!identical(_metadataFor, state.entries)) {
+    // Queried once per listing, not on every rebuild (selection, search…),
+    // and again after a book is opened or read (title, progress).
+    final epoch = ref.watch(recentOpenEpochProvider);
+    if (!identical(_metadataFor, state.entries) || epoch != _metadataEpoch) {
       _metadataFor = state.entries;
+      _metadataEpoch = epoch;
       _metadata = ref
           .read(databaseProvider)
           .libraryItemsByUris(

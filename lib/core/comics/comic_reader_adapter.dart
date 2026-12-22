@@ -4,6 +4,7 @@ import '../readers/reader_core.dart';
 import '../storage/content_source.dart';
 import 'archive_comic_page_source.dart';
 import 'comic_heuristic.dart';
+import 'comic_info.dart';
 import 'comic_page_source.dart';
 
 class ComicReaderAdapter implements ReaderAdapter {
@@ -40,6 +41,11 @@ class ComicReaderSession implements ReaderSession {
   final ComicPageSource pages;
   @override
   ReaderType get type => ReaderType.comic;
+
+  /// The archive's ComicInfo.xml: series, issue, writer.
+  Future<ComicInfo?> info() async => pages is ArchiveComicPageSource
+      ? (pages as ArchiveComicPageSource).info()
+      : null;
   @override
   Future<void> dispose() => pages.dispose();
 }
