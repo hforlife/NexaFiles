@@ -87,6 +87,8 @@ dependencies {
     implementation "androidx.biometric:biometric:1.1.0"
     implementation "androidx.appcompat:appcompat:1.6.1"
     implementation "com.github.junrar:junrar:7.5.8"
+    // RAR5 (junrar reads RAR4 only): libarchive, Apache-2.0 / BSD.
+    implementation "me.zhanghai.android.libarchive:library:1.1.6"
     implementation "org.apache.commons:commons-compress:1.26.2"
     implementation "org.tukaani:xz:1.9"
 }

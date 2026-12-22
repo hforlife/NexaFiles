@@ -1,12 +1,19 @@
 import 'dart:typed_data';
 import '../archives/archive_core.dart';
 import '../storage/memory_content_source.dart';
+import 'comic_info.dart';
 import 'comic_page_source.dart';
 
 class ArchiveComicPageSource implements ComicPageSource {
-  ArchiveComicPageSource._(this.session, this.pages, this.cacheCapacity);
+  ArchiveComicPageSource._(
+    this.session,
+    this.pages,
+    this.cacheCapacity,
+    this._infoEntry,
+  );
   final ArchiveSession session;
   final List<ArchiveEntry> pages;
+  final ArchiveEntry? _infoEntry;
   final int cacheCapacity;
 
   /// LRU of in-flight or loaded pages: concurrent requests for the same page
@@ -16,8 +23,9 @@ class ArchiveComicPageSource implements ComicPageSource {
     ArchiveSession session, {
     int cacheCapacity = 8,
   }) async {
+    final entries = await session.listEntries();
     final pages =
-        (await session.listEntries())
+        entries
             .where(
               (e) =>
                   !e.isDirectory &&
@@ -26,7 +34,31 @@ class ArchiveComicPageSource implements ComicPageSource {
             )
             .toList()
           ..sort((a, b) => naturalCompare(a.path, b.path));
-    return ArchiveComicPageSource._(session, pages, cacheCapacity);
+    final info = entries
+        .where(
+          (e) =>
+              !e.isDirectory &&
+              e.path.split('/').last.toLowerCase() == 'comicinfo.xml' &&
+              e.uncompressedSize < 1 << 20,
+        )
+        .firstOrNull;
+    return ArchiveComicPageSource._(session, pages, cacheCapacity, info);
+  }
+
+  /// The archive's ComicInfo.xml, if any.
+  Future<ComicInfo?> info() async {
+    final entry = _infoEntry;
+    if (entry == null) return null;
+    try {
+      final source = await session.openEntry(entry);
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in await source.openRead()) {
+        builder.add(chunk);
+      }
+      return ComicInfo.parse(builder.takeBytes());
+    } catch (_) {
+      return null;
+    }
   }
 
   @override

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -67,13 +68,21 @@ void main() {
   testWidgets('library shows the resume card, shelves and collection', (
     tester,
   ) async {
+    // Real files: the library hides books whose file is gone.
+    final dir = Directory.systemTemp.createTempSync('nexa_library');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    String uriOf(String name) {
+      final file = File('${dir.path}/$name')..writeAsBytesSync([0]);
+      return '${Uri.file(file.path)}';
+    }
+
     await _pumpApp(
       tester,
       seed: (db) async {
         for (final name in ['One Piece 01.cbz', 'Dune.epub', 'Guide.pdf']) {
           await db.recordRecent(
-            id: 'file:///$name',
-            uri: 'file:///$name',
+            id: uriOf(name),
+            uri: uriOf(name),
             name: name,
             format: name.endsWith('cbz')
                 ? 'comic'
@@ -82,7 +91,7 @@ void main() {
                 : 'pdf',
           );
         }
-        await db.saveProgress('file:///Dune.epub', '{}', .42);
+        await db.saveProgress(uriOf('Dune.epub'), '{}', .42);
       },
     );
     await tester.tap(find.byKey(const ValueKey('dock-library')));

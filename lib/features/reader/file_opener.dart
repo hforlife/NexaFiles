@@ -221,7 +221,7 @@ Future<void> _openFile(
   final hint = ContentKind.values.asNameMap()[formatHint];
   if (detected.content == ContentKind.unknown && hint != null) {
     detected = DetectedFormat(
-      container: _containerFor(entry.displayName),
+      container: FormatDetector.containerOf(prefix, entry.displayName),
       content: hint,
       confidence: .8,
       evidence: const ['hint:recorded'],
@@ -240,7 +240,21 @@ Future<void> _openFile(
 
   final session = await adapter.open(source, detected);
   final db = ref.read(databaseProvider), id = '${entry.uri}';
-  final name = title ?? entry.displayName;
+  // The book's own title and author rather than its file name, which is
+  // often a channel tag followed by underscores.
+  String? bookTitle, author;
+  switch (session) {
+    case EpubReaderSession s:
+      if (s.title != p.basenameWithoutExtension(entry.displayName)) {
+        bookTitle = s.title;
+      }
+      author = s.author;
+    case ComicReaderSession s:
+      final info = await s.info();
+      bookTitle = info?.displayTitle;
+      author = info?.writer;
+  }
+  final name = title ?? bookTitle ?? entry.displayName;
   // Vault files leave no trace: no recents, no covers, no notification.
   if (!private) {
     await db.recordRecent(
@@ -251,6 +265,9 @@ Future<void> _openFile(
       mime: entry.mimeType,
       size: entry.size,
     );
+    if (bookTitle != null || author != null) {
+      await db.setBookMetadata(id, title: bookTitle, author: author);
+    }
     ref.read(recentOpenEpochProvider.notifier).state++;
   }
   if (!context.mounted) {
@@ -363,6 +380,10 @@ Future<void> _openFile(
   }
   busy.close();
   await Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+  // Progress saved while reading: the library and the home card catch up.
+  if (!private && context.mounted) {
+    ref.read(recentOpenEpochProvider.notifier).state++;
+  }
 }
 
 /// Formats NexaFiles does not render itself (Word is read in-app).
@@ -380,13 +401,3 @@ String? _externalMime(DetectedFormat format) => switch (format.content) {
     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   _ => null,
 };
-
-ContainerFormat _containerFor(String name) {
-  final n = name.toLowerCase();
-  if (n.endsWith('.cbz') || n.endsWith('.epub') || n.endsWith('.docx')) {
-    return ContainerFormat.zip;
-  }
-  if (n.endsWith('.cbr')) return ContainerFormat.rar;
-  if (n.endsWith('.cb7')) return ContainerFormat.sevenZip;
-  return ContainerFormat.none;
-}

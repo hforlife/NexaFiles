@@ -9,6 +9,12 @@ class FormatDetector {
     Iterable<String>? archiveEntries,
   }) {
     final name = (fileName ?? '').toLowerCase();
+    final entries =
+        archiveEntries?.map((e) => e.toLowerCase()).toList() ??
+        const <String>[];
+    // Any comic extension on any container: Telegram often ships RAR files
+    // named .cbz (and ZIP files named .cbr).
+    final comic = _comicName.hasMatch(name) || _mostlyImages(entries);
     if (_has(prefix, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
       return const DetectedFormat(
         container: ContainerFormat.none,
@@ -20,9 +26,7 @@ class FormatDetector {
     if (_has(prefix, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07])) {
       return DetectedFormat(
         container: ContainerFormat.rar,
-        content: name.endsWith('.cbr')
-            ? ContentKind.comic
-            : ContentKind.archive,
+        content: comic ? ContentKind.comic : ContentKind.archive,
         confidence: .99,
         evidence: const ['magic:rar'],
       );
@@ -30,9 +34,7 @@ class FormatDetector {
     if (_has(prefix, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) {
       return DetectedFormat(
         container: ContainerFormat.sevenZip,
-        content: name.endsWith('.cb7')
-            ? ContentKind.comic
-            : ContentKind.archive,
+        content: comic ? ContentKind.comic : ContentKind.archive,
         confidence: 1,
         evidence: const ['magic:7z'],
       );
@@ -63,12 +65,7 @@ class FormatDetector {
     }
     if (_has(prefix, [0x50, 0x4b, 0x03, 0x04]) ||
         _has(prefix, [0x50, 0x4b, 0x05, 0x06])) {
-      final entries =
-          archiveEntries?.map((e) => e.toLowerCase()).toList() ??
-          const <String>[];
-      final imageCount = entries
-          .where((e) => RegExp(r'\.(jpe?g|png|webp)$').hasMatch(e))
-          .length;
+      final imageCount = entries.where(_image.hasMatch).length;
       final epub =
           entries.contains('mimetype') &&
           entries.any((e) => e == 'meta-inf/container.xml');
@@ -100,11 +97,6 @@ class FormatDetector {
                     ? ContentKind.officePresentation
                     : null);
       final epubByName = name.endsWith('.epub');
-      final comic =
-          name.endsWith('.cbz') ||
-          (imageCount >= 5 &&
-              entries.isNotEmpty &&
-              imageCount / entries.length >= .7);
       return DetectedFormat(
         container: ContainerFormat.zip,
         content:
@@ -180,6 +172,32 @@ class FormatDetector {
       content: ContentKind.unknown,
       confidence: 0,
     );
+  }
+
+  /// The real container of a file, from its first bytes; the extension only
+  /// when they say nothing.
+  static ContainerFormat containerOf(List<int> prefix, String fileName) {
+    final found = FormatDetector().detect(prefix: prefix, fileName: fileName);
+    if (found.container != ContainerFormat.none) return found.container;
+    final n = fileName.toLowerCase();
+    if (n.endsWith('.cbz') || n.endsWith('.epub') || n.endsWith('.docx')) {
+      return ContainerFormat.zip;
+    }
+    if (n.endsWith('.cbr')) return ContainerFormat.rar;
+    if (n.endsWith('.cb7')) return ContainerFormat.sevenZip;
+    return ContainerFormat.none;
+  }
+
+  static final _comicName = RegExp(r'\.(cbz|cbr|cb7)$');
+  static final _image = RegExp(r'\.(jpe?g|png|webp|gif|avif)$');
+
+  /// At least 5 images making up 70 % of the files: pages, not an archive.
+  static bool _mostlyImages(List<String> entries) {
+    final files = entries
+        .where((e) => !e.endsWith('/') && !e.endsWith('comicinfo.xml'))
+        .toList();
+    final images = files.where(_image.hasMatch).length;
+    return images >= 5 && images / files.length >= .7;
   }
 
   bool _has(List<int> bytes, List<int> signature) {

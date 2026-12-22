@@ -16,10 +16,18 @@ import '../../shared/widgets/nexa_ui.dart';
 import '../reader/file_opener.dart';
 import '../files/destination_picker.dart';
 import '../files/files_controller.dart';
+import '../recents/recents_screen.dart'
+    show keepExisting, recentOpenEpochProvider;
 
-final libraryItemsProvider = FutureProvider.autoDispose<List<LibraryRecord>>(
-  (ref) => LibraryRepository(ref.read(databaseProvider)).query(),
-);
+final libraryItemsProvider = FutureProvider.autoDispose<List<LibraryRecord>>((
+  ref,
+) async {
+  // A book opened or read from Files shows up here without a restart.
+  ref.watch(recentOpenEpochProvider);
+  final db = ref.read(databaseProvider);
+  // Books deleted outside the app (another file manager, Telegram…).
+  return keepExisting(db, await LibraryRepository(db).query(), (e) => e.uri);
+});
 final libraryRootsProvider =
     FutureProvider.autoDispose<List<LibraryRootRecord>>(
       (ref) => ref.read(databaseProvider).scanRoots(),
@@ -655,6 +663,9 @@ class _LibraryScreenState extends ConsumerState<_LibraryView> {
           ref.read(storageRepositoryProvider),
           ref.read(databaseProvider),
           readers: ref.read(readerRegistryProvider),
+          onCoverSaved: () {
+            if (mounted) ref.invalidate(libraryItemsProvider);
+          },
         ),
         root: root,
       ),
@@ -1422,7 +1433,7 @@ class _RootsSheet extends ConsumerWidget {
                         subtitle: Text(
                           root.lastScanAt == null
                               ? 'Jamais analysé'
-                              : 'Dernière analyse : ${root.lastScanAt}',
+                              : 'Dernière analyse le ${formatDateTime(root.lastScanAt!)}',
                         ),
                         onTap: () => onScan(root),
                         trailing: IconButton(

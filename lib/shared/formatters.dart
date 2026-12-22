@@ -13,7 +13,12 @@ String formatBytes(int? bytes) {
 String fallbackTitle(String name) {
   final dot = name.lastIndexOf('.');
   final value = (dot > 0 ? name.substring(0, dot) : name)
-      .replaceAll(RegExp(r'[_-]+'), ' ')
+      // Telegram channel tags: « [@Manga_ScanVF] Punk Gun ».
+      .replaceAll(RegExp(r'^\s*[\[(]@[^\])]*[\])]\s*'), '')
+      .replaceAll('_', ' ')
+      // « the-long-book » → « the long book », « 12 - Titre » kept.
+      .replaceAll(RegExp(r'(?<=\S)-+(?=\S)'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
   return value.isEmpty ? name : value;
 }
