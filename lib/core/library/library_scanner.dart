@@ -91,6 +91,8 @@ class LibraryScanner {
             if (old.coverKey == null || !await File(old.coverKey!).exists()) {
               _scheduleCover(entry, format); // e.g. after the cache was cleared
             }
+            // Back in the library if its folder had been removed.
+            await database.adoptScanned('${entry.uri}', root.uri);
             unchanged++;
             continue;
           }
