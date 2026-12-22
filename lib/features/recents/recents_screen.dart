@@ -4,8 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/platform/providers.dart';
+import '../../core/storage/mime_types.dart';
+import '../../core/storage/storage_entry.dart';
 import '../../shared/widgets/empty_state.dart';
 import '../../shared/widgets/nexa_ui.dart';
+import '../files/file_tiles.dart';
 import '../reader/file_opener.dart';
 
 final recentOpenEpochProvider = StateProvider<int>((ref) => 0);
@@ -96,7 +99,20 @@ class RecentsScreen extends ConsumerWidget {
                   leading: SizedBox(
                     width: 48,
                     height: 62,
-                    child: cover != null && cover.existsSync()
+                    child: cover == null && _hasThumbnail(item.format)
+                        // Photos, videos, music: their real thumbnail.
+                        ? EntryVisual(
+                            entry: StorageEntry(
+                              uri: Uri.parse(item.uri),
+                              displayName: item.name,
+                              kind: StorageEntryKind.file,
+                              mimeType: item.mime ?? mimeTypeFor(item.name),
+                              size: item.size,
+                            ),
+                            item: null,
+                            size: 48,
+                          )
+                        : cover != null && cover.existsSync()
                         ? ClipRRect(
                             borderRadius: BorderRadius.circular(8),
                             child: Image.file(
@@ -175,6 +191,9 @@ class RecentsScreen extends ConsumerWidget {
     }
   }
 }
+
+bool _hasThumbnail(String format) =>
+    format == 'image' || format == 'video' || format == 'audio';
 
 IconData _formatIcon(String format) => switch (format) {
   'pdf' => Icons.picture_as_pdf_outlined,

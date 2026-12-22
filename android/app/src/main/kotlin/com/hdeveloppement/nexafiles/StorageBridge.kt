@@ -334,12 +334,17 @@ class StorageBridge(private val activity: Activity, messenger: BinaryMessenger) 
 
     /** Disk cache keyed by path, size and date: each thumbnail is built once. */
     private fun cachedThumbnail(file: File): ByteArray? {
-        val key = "${file.absolutePath}|${file.length()}|${file.lastModified()}".hashCode().toUInt()
+        // "v2": earlier versions cached failed photo thumbnails as "none".
+        val key = "v2|${file.absolutePath}|${file.length()}|${file.lastModified()}".hashCode().toUInt()
         val cached = File(thumbDir, "$key.jpg")
         if (cached.exists()) return if (cached.length() == 0L) null else cached.readBytes()
         val bytes = mediaStoreThumbnail(file) ?: thumbnail(file)
-        // An empty file remembers "no thumbnail" (e.g. audio without art).
-        runCatching { cached.writeBytes(bytes ?: ByteArray(0)) }
+        // An empty file remembers "no thumbnail", but only for audio without
+        // art: a photo or a video always has one, so a failure there (file
+        // still being copied, low memory…) is retried next time instead of
+        // showing a generic icon for good.
+        val media = mimeOf(file)?.let { it.startsWith("image/") || it.startsWith("video/") } == true
+        if (bytes != null || !media) runCatching { cached.writeBytes(bytes ?: ByteArray(0)) }
         trimThumbCache()
         return bytes
     }

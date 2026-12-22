@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../shared/widgets/text_prompt.dart';
 import 'reader_kit.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,38 @@ import '../../core/storage/storage_repository.dart';
 
 export 'epub_reader_screen.dart';
 export 'pdf_reader_screen.dart';
+
+/// Splits [text] at blank lines into blocks of about [target] characters,
+/// keeping paragraphs whole (a single huge paragraph is cut at line ends).
+/// Joining the blocks with a blank line gives the text back.
+List<String> textBlocks(String text, {int target = 2000}) {
+  final blocks = <String>[];
+  final current = StringBuffer();
+  void flush() {
+    if (current.isEmpty) return;
+    blocks.add(current.toString());
+    current.clear();
+  }
+
+  for (final paragraph in text.split(RegExp(r'\n[ \t]*\n'))) {
+    if (paragraph.length > target * 2) {
+      flush();
+      final lines = paragraph.split('\n');
+      for (final line in lines) {
+        if (current.isNotEmpty) current.write('\n');
+        current.write(line);
+        if (current.length >= target) flush();
+      }
+      flush();
+      continue;
+    }
+    if (current.isNotEmpty) current.write('\n\n');
+    current.write(paragraph);
+    if (current.length >= target) flush();
+  }
+  flush();
+  return blocks.isEmpty ? [''] : blocks;
+}
 
 class TextReaderScreen extends StatefulWidget {
   const TextReaderScreen({
@@ -41,6 +74,13 @@ class _TextReaderScreenState extends State<TextReaderScreen> {
   late String text = widget.session.text;
   double size = 17;
   bool dark = false, editing = false, saving = false;
+  Timer? saveTimer;
+  static const _sizeKey = 'text.fontSize', _darkKey = 'text.dark';
+
+  /// The text cut into blocks of paragraphs: a list builds only what is on
+  /// screen, where one huge paragraph laid out the whole file at once (very
+  /// slow on long books, and again at each size change).
+  late List<String> blocks = textBlocks(_render(text));
 
   bool get dirty => editing && editor.text != text;
   bool get canEdit => widget.file != null && text.length <= _editLimit;
@@ -48,31 +88,70 @@ class _TextReaderScreenState extends State<TextReaderScreen> {
   @override
   void initState() {
     super.initState();
+    SharedPreferences.getInstance().then((p) {
+      if (!mounted) return;
+      setState(() {
+        size = p.getDouble(_sizeKey) ?? size;
+        dark = p.getBool(_darkKey) ?? dark;
+      });
+    });
     scroll.addListener(_progress);
     editor.addListener(() {
       if (editing) setState(() {});
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final p = await widget.database.progress(widget.itemId);
-      if (p != null && scroll.hasClients) {
-        scroll.jumpTo(p.fraction * scroll.position.maxScrollExtent);
-      }
+      if (p != null) _jumpToFraction(p.fraction);
     });
   }
 
+  /// The list's length is estimated from the blocks built so far: jump,
+  /// then once more when the estimate has been refined around the target.
+  void _jumpToFraction(double fraction, [int pass = 0]) {
+    if (!mounted || !scroll.hasClients) return;
+    scroll.jumpTo(fraction.clamp(0, 1) * scroll.position.maxScrollExtent);
+    if (pass < 2) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _jumpToFraction(fraction, pass + 1),
+      );
+    }
+  }
+
+  double get _fraction =>
+      !scroll.hasClients || scroll.position.maxScrollExtent <= 0
+      ? 0
+      : (scroll.offset / scroll.position.maxScrollExtent).clamp(0, 1);
+
+  /// Written once scrolling pauses, not at every frame of it.
   void _progress() {
     if (!scroll.hasClients || editing) return;
-    widget.database.saveProgress(
-      widget.itemId,
-      jsonEncode({'type': 'text', 'offset': scroll.offset}),
-      scroll.position.maxScrollExtent == 0
-          ? 0
-          : scroll.offset / scroll.position.maxScrollExtent,
-    );
+    saveTimer?.cancel();
+    saveTimer = Timer(const Duration(milliseconds: 600), _saveProgress);
+  }
+
+  void _saveProgress() => widget.database.saveProgress(
+    widget.itemId,
+    jsonEncode({'type': 'text', 'offset': scroll.offset}),
+    _fraction,
+  );
+
+  void _setStyle({double? size, bool? dark}) {
+    setState(() {
+      this.size = size ?? this.size;
+      this.dark = dark ?? this.dark;
+    });
+    SharedPreferences.getInstance().then((p) async {
+      await p.setDouble(_sizeKey, this.size);
+      await p.setBool(_darkKey, this.dark);
+    });
   }
 
   @override
   void dispose() {
+    if (saveTimer?.isActive ?? false) {
+      saveTimer!.cancel();
+      if (scroll.hasClients) _saveProgress();
+    }
     scroll.dispose();
     editor.dispose();
     widget.session.dispose();
@@ -92,6 +171,7 @@ class _TextReaderScreenState extends State<TextReaderScreen> {
       if (!mounted) return true;
       setState(() {
         text = editor.text;
+        blocks = textBlocks(_render(text));
         saving = false;
       });
       ScaffoldMessenger.of(
@@ -151,7 +231,12 @@ class _TextReaderScreenState extends State<TextReaderScreen> {
         appBar: AppBar(
           backgroundColor: dark ? const Color(0xff181818) : Colors.white,
           foregroundColor: foreground,
-          title: Text(editing ? 'Modifier' : widget.title, maxLines: 1),
+          // The app theme gives titles their own colour: follow the page.
+          title: Text(
+            editing ? 'Modifier' : widget.title,
+            maxLines: 1,
+            style: TextStyle(color: foreground),
+          ),
           actions: editing
               ? [
                   IconButton(
@@ -190,7 +275,7 @@ class _TextReaderScreenState extends State<TextReaderScreen> {
                     ),
                   IconButton(
                     tooltip: dark ? 'Fond clair' : 'Fond sombre',
-                    onPressed: () => setState(() => dark = !dark),
+                    onPressed: () => _setStyle(dark: !dark),
                     icon: Icon(
                       dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
                     ),
@@ -198,11 +283,20 @@ class _TextReaderScreenState extends State<TextReaderScreen> {
                   PopupMenuButton<double>(
                     tooltip: 'Taille du texte',
                     icon: const Icon(Icons.format_size_rounded),
-                    onSelected: (v) => setState(() => size = v),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 15, child: Text('Petit')),
-                      PopupMenuItem(value: 17, child: Text('Normal')),
-                      PopupMenuItem(value: 21, child: Text('Grand')),
+                    onSelected: (v) => _setStyle(size: v),
+                    itemBuilder: (_) => [
+                      for (final (value, label) in const [
+                        (14.0, 'Petit'),
+                        (17.0, 'Normal'),
+                        (20.0, 'Grand'),
+                        (24.0, 'Très grand'),
+                        (28.0, 'Énorme'),
+                      ])
+                        CheckedPopupMenuItem(
+                          value: value,
+                          checked: size == value,
+                          child: Text(label),
+                        ),
                     ],
                   ),
                 ],
@@ -229,16 +323,24 @@ class _TextReaderScreenState extends State<TextReaderScreen> {
                   contentPadding: EdgeInsets.all(16),
                 ),
               )
-            : SingleChildScrollView(
-                controller: scroll,
-                padding: const EdgeInsets.all(20),
-                child: SelectableText(
-                  _render(text),
-                  style: TextStyle(
-                    fontSize: size,
-                    height: 1.55,
-                    color: foreground,
-                    fontFamily: widget.session.markdown ? 'serif' : null,
+            : SelectionArea(
+                child: ListView.builder(
+                  controller: scroll,
+                  padding: const EdgeInsets.all(20),
+                  itemCount: blocks.length,
+                  // Blocks end on a paragraph: the gap is the blank line
+                  // they were split at.
+                  itemBuilder: (_, i) => Padding(
+                    padding: EdgeInsets.only(bottom: size * 1.55),
+                    child: Text(
+                      blocks[i],
+                      style: TextStyle(
+                        fontSize: size,
+                        height: 1.55,
+                        color: foreground,
+                        fontFamily: widget.session.markdown ? 'serif' : null,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -260,13 +362,14 @@ class _TextReaderScreenState extends State<TextReaderScreen> {
       confirm: 'Rechercher',
     );
     if (query == null || query.isEmpty || !mounted) return;
-    final i = text.toLowerCase().indexOf(query.toLowerCase());
+    final shown = _render(text);
+    final i = shown.toLowerCase().indexOf(query.toLowerCase());
     if (i < 0) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Aucun résultat')));
-    } else if (scroll.hasClients) {
-      scroll.jumpTo((i / text.length) * scroll.position.maxScrollExtent);
+    } else {
+      _jumpToFraction(shown.isEmpty ? 0 : i / shown.length);
     }
   }
 }

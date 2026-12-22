@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../storage/storage_entry.dart';
 import '../storage/storage_repository.dart';
@@ -11,10 +12,27 @@ class TrashItem {
     required this.trashUri,
     required this.deletedAt,
     this.size,
+    this.directory = false,
+    this.count,
   });
   final String id, name, originalParent, trashUri;
   final DateTime deletedAt;
+
+  /// Bytes; for a folder, everything inside it.
   final int? size;
+  final bool directory;
+
+  /// Files inside a folder.
+  final int? count;
+
+  /// Name of the folder it came from, e.g. « Download ».
+  String get originalFolder {
+    final segments = Uri.parse(
+      originalParent,
+    ).pathSegments.where((s) => s.isNotEmpty);
+    return segments.isEmpty ? '' : segments.last;
+  }
+
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
@@ -22,6 +40,8 @@ class TrashItem {
     'trashUri': trashUri,
     'deletedAt': deletedAt.millisecondsSinceEpoch,
     'size': size,
+    'directory': directory,
+    'count': count,
   };
   factory TrashItem.fromJson(Map<String, dynamic> j) => TrashItem(
     id: j['id'],
@@ -30,6 +50,8 @@ class TrashItem {
     trashUri: j['trashUri'],
     deletedAt: DateTime.fromMillisecondsSinceEpoch(j['deletedAt']),
     size: j['size'],
+    directory: j['directory'] ?? false,
+    count: j['count'],
   );
 }
 
@@ -40,9 +62,51 @@ class TrashService {
   static const key = 'nexa.trash.v2';
   Future<List<TrashItem>> list() async {
     final p = await SharedPreferences.getInstance();
-    return (p.getStringList(key) ?? const [])
-        .map((e) => TrashItem.fromJson(jsonDecode(e)))
-        .toList();
+    final raw = p.getStringList(key) ?? const [];
+    final items = [for (final e in raw) TrashItem.fromJson(jsonDecode(e))];
+    // Folders trashed before sizes were recorded showed « 0 o »: measure
+    // them once and remember it.
+    var upgraded = false;
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final legacy = !raw[i].contains('"directory"');
+      if (!legacy && (!item.directory || item.count != null)) continue;
+      final path = Uri.parse(item.trashUri).toFilePath();
+      if (FileSystemEntity.typeSync(path) == FileSystemEntityType.directory) {
+        final (size, count) = await measureFolder(path);
+        items[i] = TrashItem(
+          id: item.id,
+          name: item.name,
+          originalParent: item.originalParent,
+          trashUri: item.trashUri,
+          deletedAt: item.deletedAt,
+          size: size,
+          directory: true,
+          count: count,
+        );
+        upgraded = true;
+      }
+    }
+    if (upgraded) await _save(items);
+    return items;
+  }
+
+  /// Total bytes and number of files under the folder at [path].
+  static Future<(int, int)> measureFolder(String path) async {
+    var size = 0, count = 0;
+    try {
+      await for (final e in Directory(
+        path,
+      ).list(recursive: true, followLinks: false)) {
+        if (e is File) {
+          count++;
+          try {
+            size += await e.length();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return (size, count);
   }
 
   Future<void> _save(List<TrashItem> items) async =>
@@ -56,6 +120,10 @@ class TrashService {
     Uri root,
   ) async {
     try {
+      final directory = entry.kind == StorageEntryKind.directory;
+      final measured = directory && entry.uri.scheme == 'file'
+          ? await measureFolder(entry.uri.toFilePath())
+          : null;
       final children = await storage.list(root);
       var trash = children
           .where(
@@ -79,7 +147,9 @@ class TrashService {
           originalParent: '$originalParent',
           trashUri: '${moved.uri}',
           deletedAt: DateTime.now(),
-          size: entry.size,
+          size: measured?.$1 ?? entry.size,
+          directory: directory,
+          count: measured?.$2,
         ),
       );
       await _save(items);

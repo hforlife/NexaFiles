@@ -6,6 +6,9 @@ import '../../core/trash/trash_service.dart';
 import '../../shared/formatters.dart';
 import '../../shared/widgets/empty_state.dart';
 import '../../shared/widgets/nexa_ui.dart';
+import '../../core/storage/mime_types.dart';
+import '../../core/storage/storage_entry.dart';
+import '../files/file_tiles.dart';
 import '../library/library_visibility.dart';
 
 class TrashScreen extends ConsumerStatefulWidget {
@@ -99,7 +102,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Card(
                   child: ListTile(
-                    leading: _icon(item.name),
+                    leading: _visual(item),
                     title: Text(
                       item.name,
                       maxLines: 1,
@@ -108,9 +111,18 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                     subtitle: Text(
                       [
                         _deleted(item.deletedAt),
-                        if (item.size != null) formatBytes(item.size),
-                      ].join(' · '),
+                        [
+                          if (item.directory && item.count != null)
+                            '${item.count} fichier${item.count! > 1 ? 's' : ''}',
+                          if (item.size != null) formatBytes(item.size),
+                          if (item.originalFolder.isNotEmpty)
+                            'de ${item.originalFolder}',
+                        ].join(' · '),
+                      ].join('\n'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
+                    isThreeLine: true,
                     trailing: PopupMenuButton<String>(
                       tooltip: 'Actions',
                       icon: const Icon(Icons.more_horiz_rounded),
@@ -147,12 +159,20 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     ),
   );
 
-  Widget _icon(String name) {
-    final dot = name.lastIndexOf('.');
-    final category = dot < 0
-        ? FileCategory.other
-        : FileCategory.fromExtension(name.substring(dot + 1));
-    return IconBubble(icon: category.icon, color: category.color, size: 42);
+  /// Folder icon for folders, the real thumbnail for photos and videos.
+  Widget _visual(TrashItem item) {
+    final entry = StorageEntry(
+      uri: Uri.parse(item.trashUri),
+      displayName: item.name,
+      kind: item.directory ? StorageEntryKind.directory : StorageEntryKind.file,
+      mimeType: item.directory ? null : mimeTypeFor(item.name),
+      size: item.size,
+    );
+    return SizedBox(
+      width: 46,
+      height: 46,
+      child: EntryVisual(entry: entry, item: null, size: 46),
+    );
   }
 
   String _deleted(DateTime value) {

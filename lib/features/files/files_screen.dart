@@ -16,14 +16,12 @@ import '../tools/trash_screen.dart';
 import '../../shared/widgets/empty_state.dart';
 import '../../shared/widgets/nexa_logo.dart';
 import '../../shared/widgets/nexa_ui.dart';
-import 'destination_picker.dart';
 import 'category_screen.dart';
 import 'file_actions.dart';
 import 'file_tiles.dart';
-import 'file_operation_service.dart';
+import 'selection_bar.dart';
 import 'file_rules.dart';
 import 'files_controller.dart';
-import '../operations/operations_controller.dart';
 import '../../app/theme/design_tokens.dart';
 import '../../core/database/app_database.dart';
 import '../../core/trash/trash_service.dart';
@@ -640,78 +638,31 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     );
   }
 
-  /// Floating ink bar replacing the dock while items are selected.
-  Widget _selectionBar(FileManagerState state, FilesController controller) {
-    final s = context.surfaces;
-    Widget action(IconData icon, String label, VoidCallback onTap) => Expanded(
-      child: Semantics(
-        button: true,
-        label: label,
-        excludeSemantics: true,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-          onTap: onTap,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: s.canvas, size: 22),
-              const SizedBox(height: 3),
-              Text(
-                label,
-                maxLines: 1,
-                style: TextStyle(
-                  fontFamily: AppFonts.body,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: s.canvas.withValues(alpha: .85),
-                ),
-              ),
-            ],
+  Widget _selectionBar(FileManagerState state, FilesController controller) =>
+      SelectionActionBar(
+        actions: [
+          SelectionAction(
+            Icons.copy_rounded,
+            'Copier',
+            () => _transfer(controller, false),
           ),
-        ),
-      ),
-    );
-    return SafeArea(
-      top: false,
-      minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-      child: Material(
-        color: s.ink,
-        elevation: 8,
-        shadowColor: Colors.black45,
-        shape: const StadiumBorder(),
-        child: SizedBox(
-          height: 66,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Row(
-              children: [
-                action(
-                  Icons.copy_rounded,
-                  'Copier',
-                  () => _transfer(controller, false),
-                ),
-                action(
-                  Icons.drive_file_move_rounded,
-                  'Déplacer',
-                  () => _transfer(controller, true),
-                ),
-                action(
-                  Icons.ios_share_rounded,
-                  'Partager',
-                  () => _share(controller),
-                ),
-                action(
-                  Icons.delete_outline_rounded,
-                  'Supprimer',
-                  () => _delete(controller),
-                ),
-              ],
-            ),
+          SelectionAction(
+            Icons.drive_file_move_rounded,
+            'Déplacer',
+            () => _transfer(controller, true),
           ),
-        ),
-      ),
-    );
-  }
+          SelectionAction(
+            Icons.ios_share_rounded,
+            'Partager',
+            () => _share(controller),
+          ),
+          SelectionAction(
+            Icons.delete_outline_rounded,
+            'Supprimer',
+            () => _delete(controller),
+          ),
+        ],
+      );
 
   Future<void> _tap(
     StorageEntry entry,
@@ -806,68 +757,10 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       _actions(controller).share(controller.selectedEntries);
 
   Future<void> _transfer(FilesController controller, bool move) async {
-    final sources = controller.selectedEntries;
-    if (sources.isEmpty) return;
-    final target = await Navigator.push<Uri>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => DestinationPicker(
-          storage: controller.storage,
-          roots: ref.read(filesControllerProvider).roots,
-        ),
-      ),
-    );
-    if (target == null) return;
-    final policy = await _conflictDialog();
-    if (policy == null) return;
-    final count = sources.length;
-    ref
-        .read(operationsProvider)
-        .start(
-          kind: move ? OperationKind.move : OperationKind.copy,
-          title:
-              '${move ? 'Déplacement' : 'Copie'} de '
-              '${count == 1 ? '« ${sources.first.displayName} »' : '$count éléments'}',
-          destination: target,
-          run: (token) => FileOperationService(controller.storage)
-              .transfer(
-                sources: sources,
-                destination: target,
-                move: move,
-                conflict: policy,
-                cancellation: token,
-              )
-              .map(
-                (p) => OperationProgress(
-                  done: p.completed,
-                  total: p.total,
-                  current: p.currentName,
-                  finished: p.done,
-                ),
-              ),
-          onDone: controller.refresh,
-        );
+    await _actions(controller).transfer(controller.selectedEntries, move: move);
     controller.clearSelection();
   }
 
-  Future<ConflictPolicy?> _conflictDialog() => showDialog<ConflictPolicy>(
-    context: context,
-    builder: (context) => SimpleDialog(
-      title: const Text('En cas de conflit'),
-      children: [
-        for (final item in const [
-          (ConflictPolicy.keepBoth, 'Conserver les deux'),
-          (ConflictPolicy.replace, 'Remplacer'),
-          (ConflictPolicy.skip, 'Ignorer'),
-          (ConflictPolicy.cancel, 'Annuler l’opération'),
-        ])
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, item.$1),
-            child: Text(item.$2),
-          ),
-      ],
-    ),
-  );
   void _selectionMenu(FilesController controller) {
     showModalBottomSheet(
       context: context,

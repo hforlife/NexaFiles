@@ -521,9 +521,13 @@ class _CleanerListState extends ConsumerState<_CleanerListScreen> {
       selected.removeWhere((u) => !items.any((i) => i.entry.uri == u));
       if (widget.grouped) _dropLoneOriginals();
     });
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('$removed élément(s) supprimé(s)')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '${countOf(removed, 'élément')} supprimé${removed > 1 ? 's' : ''}',
+        ),
+      ),
+    );
   }
 
   /// A duplicate group reduced to its original has nothing left to clean.

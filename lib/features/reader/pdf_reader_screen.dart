@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../app/theme/design_tokens.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/models.dart';
@@ -42,7 +43,14 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   int? initialPage;
   int page = 0;
   bool controls = true, searching = false;
+
+  /// Night reading: pages drawn light on dark, colours kept recognisable.
+  bool night = false;
+
+  /// Page shown by the slider while it is dragged; jumps on release only.
+  int? scrub;
   ReaderPrefs prefs = const ReaderPrefs();
+  static const _nightKey = 'pdf.night';
   Timer? saveTimer;
 
   int get pageCount => widget.session.pageCount;
@@ -65,6 +73,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
       }
     } catch (_) {}
     prefs = await ReaderPrefs.load();
+    night = (await SharedPreferences.getInstance()).getBool(_nightKey) ?? false;
     unawaited(applyReaderOrientation(prefs.orientation));
     if (mounted) setState(() => initialPage = page = restored);
   }
@@ -156,6 +165,20 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
               Text(
                 'Options de lecture',
                 style: Theme.of(c).textTheme.titleLarge,
+              ),
+              const SheetLabel('Affichage'),
+              SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                value: night,
+                title: const Text('Mode nuit'),
+                subtitle: const Text('Pages sombres, plus reposant le soir'),
+                onChanged: (v) {
+                  setSheet(() {});
+                  setState(() => night = v);
+                  SharedPreferences.getInstance().then(
+                    (p) => p.setBool(_nightKey, v),
+                  );
+                },
               ),
               const SheetLabel('Orientation de l’écran'),
               OrientationPicker(
@@ -260,7 +283,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   Widget _topBar() => ReaderTopBar(
     title: widget.title,
-    subtitle: 'PDF · $pageCount pages',
+    subtitle: 'PDF · $pageCount page${pageCount > 1 ? 's' : ''}',
     actions: [
       IconButton(
         tooltip: 'Rechercher',
@@ -296,10 +319,20 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
             icon: const Icon(Icons.chevron_left_rounded),
           ),
           Expanded(
+            // Jumps once released: following every step of the drag
+            // would render each page on the way.
             child: Slider(
-              value: page.toDouble(),
+              value: (scrub ?? page).toDouble(),
               max: (pageCount - 1).clamp(1, pageCount).toDouble(),
-              onChanged: pageCount > 1 ? (v) => _jump(v.round()) : null,
+              onChanged: pageCount > 1
+                  ? (v) => setState(() => scrub = v.round())
+                  : null,
+              onChangeEnd: pageCount > 1
+                  ? (v) {
+                      setState(() => scrub = null);
+                      _jump(v.round());
+                    }
+                  : null,
             ),
           ),
           IconButton(
@@ -308,11 +341,28 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
             color: ReaderColors.text,
             icon: const Icon(Icons.chevron_right_rounded),
           ),
-          ReaderPageChip(label: '${page + 1} / $pageCount', onTap: _askPage),
+          ReaderPageChip(
+            label: '${(scrub ?? page) + 1} / $pageCount',
+            onTap: _askPage,
+          ),
         ],
       ),
     ),
   );
+
+  /// Inverts lightness, then turns hues back (180°): white paper becomes
+  /// black, black text white, and a red stays red.
+  Widget _nightFilter(Widget child) => night
+      ? ColorFiltered(
+          colorFilter: const ColorFilter.matrix([
+            0.574, -1.43, -0.144, 0, 255, //
+            -0.426, -0.43, -0.144, 0, 255, //
+            -0.426, -1.43, 0.856, 0, 255, //
+            0, 0, 0, 1, 0,
+          ]),
+          child: child,
+        )
+      : child;
 
   @override
   Widget build(BuildContext context) {
@@ -324,29 +374,35 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           : Stack(
               children: [
                 Positioned.fill(
-                  child: PdfViewer(
-                    documentRef,
-                    controller: controller,
-                    initialPageNumber: start + 1,
-                    params: PdfViewerParams(
-                      backgroundColor: _background,
-                      margin: 10,
-                      maxScale: 8,
-                      onViewerReady: _onReady,
-                      pagePaintCallbacks: [
-                        (canvas, rect, page) => searcher
-                            ?.pageTextMatchPaintCallback(canvas, rect, page),
-                      ],
-                      onPageChanged: (number) {
-                        if (number != null) _changed(number - 1);
-                      },
-                      onGeneralTap: (context, controller, details) {
-                        if (details.type != PdfViewerGeneralTapType.tap) {
-                          return false;
-                        }
-                        setState(() => controls = !controls);
-                        return true;
-                      },
+                  child: _nightFilter(
+                    PdfViewer(
+                      documentRef,
+                      controller: controller,
+                      initialPageNumber: start + 1,
+                      params: PdfViewerParams(
+                        // Goes through the night filter too: its inverse
+                        // comes out as the usual dark background.
+                        backgroundColor: night
+                            ? const Color(0xffe4e4e4)
+                            : _background,
+                        margin: 10,
+                        maxScale: 8,
+                        onViewerReady: _onReady,
+                        pagePaintCallbacks: [
+                          (canvas, rect, page) => searcher
+                              ?.pageTextMatchPaintCallback(canvas, rect, page),
+                        ],
+                        onPageChanged: (number) {
+                          if (number != null) _changed(number - 1);
+                        },
+                        onGeneralTap: (context, controller, details) {
+                          if (details.type != PdfViewerGeneralTapType.tap) {
+                            return false;
+                          }
+                          setState(() => controls = !controls);
+                          return true;
+                        },
+                      ),
                     ),
                   ),
                 ),

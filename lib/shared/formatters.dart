@@ -2,9 +2,11 @@
 String formatBytes(int? bytes) {
   if (bytes == null || bytes < 0) return 'Taille inconnue';
   if (bytes < 1024) return '$bytes o';
-  if (bytes < 1048576) return '${(bytes / 1024).toStringAsFixed(1)} Ko';
-  if (bytes < 1073741824) return '${(bytes / 1048576).toStringAsFixed(1)} Mo';
-  return '${(bytes / 1073741824).toStringAsFixed(1)} Go';
+  // French decimal comma: « 7,5 Go ».
+  String one(double v) => v.toStringAsFixed(1).replaceAll('.', ',');
+  if (bytes < 1048576) return '${one(bytes / 1024)} Ko';
+  if (bytes < 1073741824) return '${one(bytes / 1048576)} Mo';
+  return '${one(bytes / 1073741824)} Go';
 }
 
 /// Title derived from a file name: extension removed, `_`/`-` turned into spaces.
@@ -15,3 +17,7 @@ String fallbackTitle(String name) {
       .trim();
   return value.isEmpty ? name : value;
 }
+
+/// « 1 élément », « 3 éléments »: [word] and [plural] (default: word + s).
+String countOf(int n, String word, [String? plural]) =>
+    '$n ${n > 1 ? (plural ?? '${word}s') : word}';

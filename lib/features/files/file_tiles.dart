@@ -233,7 +233,7 @@ class EntryVisual extends StatelessWidget {
             mime.startsWith('audio/') ||
             mime.startsWith('video/') ||
             RegExp(
-              r'\.(jpe?g|png|webp|mp3|m4a|aac|ogg|wav|flac|mp4|m4v|webm|mkv|3gp)$',
+              r'\.(jpe?g|png|webp|gif|bmp|heic|heif|avif|mp3|m4a|aac|ogg|opus|wav|flac|mp4|m4v|webm|mkv|mov|avi|3gp)$',
               caseSensitive: false,
             ).hasMatch(entry.displayName);
     if (previewable) {
