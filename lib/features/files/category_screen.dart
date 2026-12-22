@@ -571,6 +571,11 @@ class _CategoryFilesScreenState extends ConsumerState<CategoryFilesScreen> {
               onTap: () => run(() => actions.compress(entries)),
             ),
             ListTile(
+              leading: const Icon(Icons.lock_outline_rounded),
+              title: const Text('Mettre au coffre'),
+              onTap: () => run(() => actions.toVault(entries)),
+            ),
+            ListTile(
               leading: const Icon(Icons.folder_open_rounded),
               title: const Text('Afficher dans son dossier'),
               enabled: one != null,
