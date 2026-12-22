@@ -670,7 +670,8 @@ class _LibraryScreenState extends ConsumerState<_LibraryView> {
         root: root,
       ),
     );
-    ref.invalidate(libraryItemsProvider);
+    // A scan may bring books back: library, home card and file rows.
+    ref.read(recentOpenEpochProvider.notifier).state++;
     ref.invalidate(libraryRootsProvider);
   }
 
@@ -1371,6 +1372,51 @@ class _ScanDialogState extends State<_ScanDialog> {
   );
 }
 
+/// Asks, then removes a library folder: its books leave the library, the
+/// files stay where they are.
+Future<void> _removeRoot(
+  BuildContext context,
+  WidgetRef ref,
+  LibraryRootRecord root,
+) async {
+  final db = ref.read(databaseProvider);
+  final count = await db.countRootItems(root.uri);
+  if (!context.mounted) return;
+  final ok =
+      await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: Text('Retirer « ${root.name} » ?'),
+          content: Text(
+            count == 0
+                ? 'Ce dossier ne sera plus analysé. Les fichiers ne sont pas '
+                      'supprimés.'
+                : '${countOf(count, 'livre')} de ce dossier '
+                      '${count > 1 ? 'quitteront' : 'quittera'} la bibliothèque. '
+                      'Les fichiers ne sont pas supprimés, et la progression '
+                      'est gardée : elle revient si vous rajoutez le dossier '
+                      'ou rouvrez un livre.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(d, false),
+              child: const Text('Annuler'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(d, true),
+              child: const Text('Retirer'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+  if (!ok) return;
+  await db.removeScanRoot(root.uri);
+  ref.invalidate(libraryRootsProvider);
+  // Library, home « Reprendre » card and file rows.
+  ref.read(recentOpenEpochProvider.notifier).state++;
+}
+
 class _RootsSheet extends ConsumerWidget {
   const _RootsSheet({required this.onScan});
   final ValueChanged<LibraryRootRecord> onScan;
@@ -1438,12 +1484,8 @@ class _RootsSheet extends ConsumerWidget {
                         onTap: () => onScan(root),
                         trailing: IconButton(
                           icon: const Icon(Icons.remove_circle_outline),
-                          onPressed: () async {
-                            await ref
-                                .read(databaseProvider)
-                                .removeScanRoot(root.uri);
-                            ref.invalidate(libraryRootsProvider);
-                          },
+                          tooltip: 'Retirer ce dossier',
+                          onPressed: () => _removeRoot(context, ref, root),
                         ),
                       ),
                     if (values.isEmpty)

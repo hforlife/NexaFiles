@@ -8,7 +8,7 @@ import '../../shared/formatters.dart';
 class AppDatabase extends GeneratedDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _open());
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
   @override
   Iterable<TableInfo<Table, Object?>> get allTables => const [];
   @override
@@ -17,7 +17,7 @@ class AppDatabase extends GeneratedDatabase {
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) async {
       await customStatement(
-        'CREATE TABLE library_items (id TEXT PRIMARY KEY, source_uri TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, detected_format TEXT NOT NULL, mime_type TEXT, size INTEGER, modified_at INTEGER, cover_cache_key TEXT, last_opened_at INTEGER, added_at INTEGER NOT NULL DEFAULT 0, title TEXT, author TEXT, favorite INTEGER NOT NULL DEFAULT 0, reading_status TEXT, unavailable INTEGER NOT NULL DEFAULT 0, scan_root_uri TEXT)',
+        'CREATE TABLE library_items (id TEXT PRIMARY KEY, source_uri TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, detected_format TEXT NOT NULL, mime_type TEXT, size INTEGER, modified_at INTEGER, cover_cache_key TEXT, last_opened_at INTEGER, added_at INTEGER NOT NULL DEFAULT 0, title TEXT, author TEXT, favorite INTEGER NOT NULL DEFAULT 0, reading_status TEXT, unavailable INTEGER NOT NULL DEFAULT 0, scan_root_uri TEXT, hidden INTEGER NOT NULL DEFAULT 0)',
       );
       await customStatement(
         'CREATE TABLE reading_progress (item_id TEXT PRIMARY KEY REFERENCES library_items(id) ON DELETE CASCADE, locator_json TEXT NOT NULL, fraction REAL, updated_at INTEGER NOT NULL)',
@@ -136,6 +136,13 @@ class AppDatabase extends GeneratedDatabase {
           ]);
         }
       }
+      if (from < 7) {
+        // Books of a folder removed from the library: kept (progress,
+        // bookmarks) but hidden until the folder or the book comes back.
+        await customStatement(
+          'ALTER TABLE library_items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0',
+        );
+      }
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
@@ -171,7 +178,7 @@ class AppDatabase extends GeneratedDatabase {
     final now = DateTime.now().millisecondsSinceEpoch;
     await transaction(() async {
       await customStatement(
-        'INSERT INTO library_items(id,source_uri,display_name,detected_format,mime_type,size,last_opened_at,added_at,title) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_uri=excluded.source_uri,display_name=excluded.display_name,detected_format=excluded.detected_format,mime_type=excluded.mime_type,size=excluded.size,last_opened_at=excluded.last_opened_at,unavailable=0',
+        'INSERT INTO library_items(id,source_uri,display_name,detected_format,mime_type,size,last_opened_at,added_at,title) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_uri=excluded.source_uri,display_name=excluded.display_name,detected_format=excluded.detected_format,mime_type=excluded.mime_type,size=excluded.size,last_opened_at=excluded.last_opened_at,unavailable=0,hidden=0',
         [id, uri, name, format, mime, size, now, now, fallbackTitle(name)],
       );
       await customStatement(
@@ -263,7 +270,7 @@ class AppDatabase extends GeneratedDatabase {
   Future<List<ContinueReadingRecord>> continueReading() async =>
       (await customSelect(
             // Finished books (95 %, as in the library) are not « resumed ».
-            "SELECT l.id,l.source_uri,l.display_name,l.title,l.detected_format,l.mime_type,l.size,l.cover_cache_key,p.locator_json,p.fraction,p.updated_at FROM reading_progress p JOIN library_items l ON l.id=p.item_id WHERE l.unavailable=0 AND l.detected_format IN ('comic','pdf','epub','text','markdown') AND p.fraction < 0.95 AND COALESCE(l.reading_status,'') <> 'finished' ORDER BY p.updated_at DESC LIMIT 30",
+            "SELECT l.id,l.source_uri,l.display_name,l.title,l.detected_format,l.mime_type,l.size,l.cover_cache_key,p.locator_json,p.fraction,p.updated_at FROM reading_progress p JOIN library_items l ON l.id=p.item_id WHERE l.unavailable=0 AND l.detected_format IN ('comic','pdf','epub','text','markdown') AND l.hidden=0 AND p.fraction < 0.95 AND COALESCE(l.reading_status,'') <> 'finished' ORDER BY p.updated_at DESC LIMIT 30",
           ).get())
           .map(
             (r) => ContinueReadingRecord(
@@ -317,8 +324,47 @@ class AppDatabase extends GeneratedDatabase {
     'INSERT INTO library_scan_roots(uri,display_name,added_at) VALUES(?,?,?) ON CONFLICT(uri) DO UPDATE SET display_name=excluded.display_name',
     [uri, name, DateTime.now().millisecondsSinceEpoch],
   );
-  Future<void> removeScanRoot(String uri) =>
-      customStatement('DELETE FROM library_scan_roots WHERE uri=?', [uri]);
+
+  /// Removes a library folder: its books leave the library (hidden, with
+  /// their progress kept) unless another library folder contains them.
+  /// The files themselves are not touched. Returns how many were hidden.
+  Future<int> removeScanRoot(String uri) => transaction(() async {
+    await customStatement('DELETE FROM library_scan_roots WHERE uri=?', [uri]);
+    final others = [for (final r in await scanRoots()) r.uri];
+    String? containing(String item) {
+      for (final root in others) {
+        if (item.startsWith(root.endsWith('/') ? root : '$root/')) return root;
+      }
+      return null;
+    }
+
+    var hidden = 0;
+    final rows = await customSelect(
+      'SELECT id,source_uri,hidden FROM library_items WHERE scan_root_uri=?',
+      variables: [Variable.withString(uri)],
+    ).get();
+    for (final r in rows) {
+      final other = containing(r.read<String>('source_uri'));
+      if (other == null && r.read<int>('hidden') == 0) hidden++;
+      await customStatement(
+        'UPDATE library_items SET scan_root_uri=?,hidden=? WHERE id=?',
+        [other, other == null ? 1 : 0, r.read<String>('id')],
+      );
+    }
+    return hidden;
+  });
+
+  /// Books visible in the library that a folder's scan brought in.
+  Future<int> countRootItems(String uri) async => (await customSelect(
+    'SELECT COUNT(*) AS n FROM library_items WHERE scan_root_uri=? AND hidden=0 AND unavailable=0',
+    variables: [Variable.withString(uri)],
+  ).getSingle()).read<int>('n');
+
+  /// A book found again by a folder's scan, even unchanged, is shown again.
+  Future<void> adoptScanned(String itemUri, String rootUri) => customStatement(
+    'UPDATE library_items SET hidden=0,scan_root_uri=? WHERE source_uri=?',
+    [rootUri, itemUri],
+  );
   Future<void> finishRootScan(String uri) => customStatement(
     'UPDATE library_scan_roots SET last_scan_at=? WHERE uri=?',
     [DateTime.now().millisecondsSinceEpoch, uri],
@@ -381,7 +427,7 @@ class AppDatabase extends GeneratedDatabase {
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await customStatement(
-      'INSERT INTO library_items(id,source_uri,display_name,detected_format,mime_type,size,modified_at,added_at,title,author,scan_root_uri,unavailable) VALUES(?,?,?,?,?,?,?,?,?,?,?,0) ON CONFLICT(source_uri) DO UPDATE SET display_name=excluded.display_name,detected_format=excluded.detected_format,mime_type=excluded.mime_type,size=excluded.size,modified_at=excluded.modified_at,title=COALESCE(excluded.title,library_items.title),author=COALESCE(excluded.author,library_items.author),scan_root_uri=excluded.scan_root_uri,unavailable=0',
+      'INSERT INTO library_items(id,source_uri,display_name,detected_format,mime_type,size,modified_at,added_at,title,author,scan_root_uri,unavailable) VALUES(?,?,?,?,?,?,?,?,?,?,?,0) ON CONFLICT(source_uri) DO UPDATE SET display_name=excluded.display_name,detected_format=excluded.detected_format,mime_type=excluded.mime_type,size=excluded.size,modified_at=excluded.modified_at,title=COALESCE(excluded.title,library_items.title),author=COALESCE(excluded.author,library_items.author),scan_root_uri=excluded.scan_root_uri,unavailable=0,hidden=0',
       [
         uri,
         uri,
@@ -431,7 +477,7 @@ class AppDatabase extends GeneratedDatabase {
     // Images, videos… opened from Files are kept for Recents, not the library.
     // Deleted or missing files are hidden; their row (progress, bookmarks,
     // collections) is kept so a restore from the trash brings them back.
-    "SELECT l.*,p.fraction,p.updated_at FROM library_items l LEFT JOIN reading_progress p ON p.item_id=l.id WHERE l.unavailable=0 AND l.detected_format IN ('epub','comic','pdf','text','markdown') ORDER BY l.added_at DESC",
+    "SELECT l.*,p.fraction,p.updated_at FROM library_items l LEFT JOIN reading_progress p ON p.item_id=l.id WHERE l.unavailable=0 AND l.hidden=0 AND l.detected_format IN ('epub','comic','pdf','text','markdown') ORDER BY l.added_at DESC",
   ).get()).map(_libraryRecord).toList();
   Future<void> setLibraryFavorite(String id, bool value) => customStatement(
     'UPDATE library_items SET favorite=? WHERE id=?',
