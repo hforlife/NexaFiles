@@ -166,6 +166,42 @@ void main() {
       expect(File('${root.path}/src/a.txt').existsSync(), isFalse);
     });
 
+    test('replace never deletes a folder that holds the source', () async {
+      // Photos/Photos moved (or copied) up next to its parent: replacing
+      // "Photos" would wipe the parent and vacances.jpg with it.
+      file('Photos/vacances.jpg', 'precious');
+      file('Photos/Photos/plage.jpg', 'beach');
+      for (final move in [true, false]) {
+        await expectLater(
+          run(
+            ['Photos/Photos'],
+            '',
+            move: move,
+            policy: ConflictPolicy.replace,
+          ),
+          throwsA(isA<StorageFailure>()),
+        );
+        expect(
+          File('${root.path}/Photos/vacances.jpg').readAsStringSync(),
+          'precious',
+        );
+        expect(
+          File('${root.path}/Photos/Photos/plage.jpg').readAsStringSync(),
+          'beach',
+        );
+      }
+      // "Keep both" stays available and loses nothing.
+      await run(
+        ['Photos/Photos'],
+        '',
+        move: true,
+        policy: ConflictPolicy.keepBoth,
+      );
+      expect(await names(''), ['Photos', 'Photos (1)']);
+      expect(await names('Photos'), ['vacances.jpg']);
+      expect(await names('Photos (1)'), ['plage.jpg']);
+    });
+
     test('keep both renames the incoming folder', () async {
       file('src/photos/p.jpg');
       file('dst/photos/q.jpg');

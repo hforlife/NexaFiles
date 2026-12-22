@@ -30,6 +30,12 @@ class OperationService : Service() {
         private const val NOTIFICATION_ID = 4711
         const val ACTION_CANCEL = "nexa.operations.CANCEL"
         @Volatile var running = false
+        // Between startForegroundService() and onStartCommand(): the service
+        // must still call startForeground() or Android kills the whole app
+        // (ForegroundServiceDidNotStartInTimeException), even if the work
+        // already ended. A stop asked meanwhile is applied once it has.
+        @Volatile private var starting = false
+        @Volatile private var stopRequested = false
         var onCancel: (() -> Unit)? = null
 
         fun build(context: Context, title: String, text: String, percent: Int): android.app.Notification {
@@ -70,6 +76,8 @@ class OperationService : Service() {
 
         fun update(context: Context, title: String, text: String, percent: Int) {
             if (!running) {
+                starting = true
+                stopRequested = false
                 val intent = Intent(context, OperationService::class.java)
                     .putExtra("title", title).putExtra("text", text).putExtra("percent", percent)
                 ContextCompat.startForegroundService(context, intent)
@@ -81,6 +89,10 @@ class OperationService : Service() {
         }
 
         fun stop(context: Context) {
+            if (starting && !running) {
+                stopRequested = true
+                return
+            }
             context.stopService(Intent(context, OperationService::class.java))
         }
     }
@@ -102,11 +114,15 @@ class OperationService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         running = true
+        starting = false
+        if (stopRequested) stopSelf()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         running = false
+        starting = false
+        stopRequested = false
         super.onDestroy()
     }
 

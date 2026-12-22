@@ -12,14 +12,39 @@ final recentOpenEpochProvider = StateProvider<int>((ref) => 0);
 
 /// Most recent unfinished reading, for the Files home card.
 final continueReadingProvider =
-    FutureProvider.autoDispose<List<ContinueReadingRecord>>((ref) {
+    FutureProvider.autoDispose<List<ContinueReadingRecord>>((ref) async {
       ref.watch(recentOpenEpochProvider);
-      return ref.read(databaseProvider).continueReading();
+      final db = ref.read(databaseProvider);
+      return _existing(db, await db.continueReading(), (e) => e.uri);
     });
-final recentsProvider = FutureProvider.autoDispose<List<RecentRecord>>((ref) {
+final recentsProvider = FutureProvider.autoDispose<List<RecentRecord>>((
+  ref,
+) async {
   ref.watch(recentOpenEpochProvider);
-  return ref.read(databaseProvider).recents();
+  final db = ref.read(databaseProvider);
+  return _existing(db, await db.recents(), (e) => e.uri);
 });
+
+/// Drops local files deleted outside the app (another file manager, a PC…)
+/// and hides them for good, until they are opened or scanned again.
+Future<List<T>> _existing<T>(
+  AppDatabase db,
+  List<T> items,
+  String Function(T) uriOf,
+) async {
+  final kept = <T>[];
+  for (final item in items) {
+    final uri = Uri.tryParse(uriOf(item));
+    if (uri != null &&
+        uri.scheme == 'file' &&
+        !await File(uri.toFilePath()).exists()) {
+      await db.setAvailableUnder(uriOf(item), available: false);
+      continue;
+    }
+    kept.add(item);
+  }
+  return kept;
+}
 
 class RecentsScreen extends ConsumerWidget {
   const RecentsScreen({super.key});

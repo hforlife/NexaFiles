@@ -118,6 +118,16 @@ class FileOperationService {
         case ConflictPolicy.skip:
           return;
         case ConflictPolicy.replace:
+          // Moving "Photos/Photos" up next to "Photos" would delete the
+          // outer folder, which holds the source and everything around it.
+          if (_contains(existing.uri, source.uri)) {
+            throw StorageFailure(
+              '« ${existing.displayName} » contient l’élément à '
+              '${move ? 'déplacer' : 'copier'} et ne peut donc pas être '
+              'remplacé. Choisissez « Conserver les deux » ou renommez-le '
+              'd’abord.',
+            );
+          }
           // Land under a temporary name first so the old entry is only
           // removed once the new one is complete.
           replaceTarget = existing;
@@ -140,6 +150,10 @@ class FileOperationService {
         t = Uri.decodeComponent(target.toString());
     return t.startsWith('$s/');
   }
+
+  /// Whether [inner] is [folder] itself or lies somewhere inside it.
+  bool _contains(Uri folder, Uri inner) =>
+      folder == inner || _looksDescendant(folder, inner);
 
   Future<OperationResult> deleteAll(List<StorageEntry> entries) async {
     var ok = 0, failed = 0;

@@ -164,7 +164,7 @@ class AppDatabase extends GeneratedDatabase {
   );
   Future<List<RecentRecord>> recents() async =>
       (await customSelect(
-            'SELECT l.id,l.source_uri,l.display_name,l.detected_format,l.mime_type,l.size,l.cover_cache_key,p.fraction,r.opened_at FROM recent_items r JOIN library_items l ON l.id=r.item_id LEFT JOIN reading_progress p ON p.item_id=l.id ORDER BY r.opened_at DESC LIMIT 100',
+            'SELECT l.id,l.source_uri,l.display_name,l.detected_format,l.mime_type,l.size,l.cover_cache_key,p.fraction,r.opened_at FROM recent_items r JOIN library_items l ON l.id=r.item_id LEFT JOIN reading_progress p ON p.item_id=l.id WHERE l.unavailable=0 ORDER BY r.opened_at DESC LIMIT 100',
           ).get())
           .map(
             (r) => RecentRecord(
@@ -229,7 +229,7 @@ class AppDatabase extends GeneratedDatabase {
 
   Future<List<ContinueReadingRecord>> continueReading() async =>
       (await customSelect(
-            "SELECT l.id,l.source_uri,l.display_name,l.detected_format,l.mime_type,l.size,l.cover_cache_key,p.locator_json,p.fraction,p.updated_at FROM reading_progress p JOIN library_items l ON l.id=p.item_id WHERE l.detected_format IN ('comic','pdf','epub','text','markdown') ORDER BY p.updated_at DESC LIMIT 30",
+            "SELECT l.id,l.source_uri,l.display_name,l.detected_format,l.mime_type,l.size,l.cover_cache_key,p.locator_json,p.fraction,p.updated_at FROM reading_progress p JOIN library_items l ON l.id=p.item_id WHERE l.unavailable=0 AND l.detected_format IN ('comic','pdf','epub','text','markdown') ORDER BY p.updated_at DESC LIMIT 30",
           ).get())
           .map(
             (r) => ContinueReadingRecord(
@@ -382,9 +382,21 @@ class AppDatabase extends GeneratedDatabase {
     }
   }
 
+  /// Hides ([available] false) or shows again every library and recents
+  /// entry at [uri] or anywhere below it, when [uri] is a folder.
+  Future<void> setAvailableUnder(String uri, {required bool available}) {
+    final prefix = uri.endsWith('/') ? uri : '$uri/';
+    return customStatement(
+      'UPDATE library_items SET unavailable=? WHERE source_uri=? OR substr(source_uri,1,?)=?',
+      [available ? 0 : 1, uri, prefix.length, prefix],
+    );
+  }
+
   Future<List<LibraryRecord>> libraryItems() async => (await customSelect(
     // Images, videos… opened from Files are kept for Recents, not the library.
-    "SELECT l.*,p.fraction,p.updated_at FROM library_items l LEFT JOIN reading_progress p ON p.item_id=l.id WHERE l.detected_format IN ('epub','comic','pdf','text','markdown') ORDER BY l.added_at DESC",
+    // Deleted or missing files are hidden; their row (progress, bookmarks,
+    // collections) is kept so a restore from the trash brings them back.
+    "SELECT l.*,p.fraction,p.updated_at FROM library_items l LEFT JOIN reading_progress p ON p.item_id=l.id WHERE l.unavailable=0 AND l.detected_format IN ('epub','comic','pdf','text','markdown') ORDER BY l.added_at DESC",
   ).get()).map(_libraryRecord).toList();
   Future<void> setLibraryFavorite(String id, bool value) => customStatement(
     'UPDATE library_items SET favorite=? WHERE id=?',

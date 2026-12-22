@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nexa_file/features/transfer/wifi_page.dart';
 import 'package:nexa_file/features/transfer/wifi_server.dart';
 
 void main() {
@@ -122,5 +123,32 @@ void main() {
     );
     expect(up, HttpStatus.badRequest);
     expect(File('${root.parent.path}/evil.txt').existsSync(), isFalse);
+  });
+
+  test('folder links never put a file name inside JavaScript code', () async {
+    // Regression: links were built as onclick="load('<name>')", and
+    // encodeURIComponent leaves the apostrophe as is, so a folder named
+    // "L'été" broke the page (and a crafted name could run code).
+    final page = appPage();
+    expect(page, isNot(contains('decodeURIComponent(')));
+    expect(page, contains('data-path="\${esc(full)}"'));
+    expect(page, contains('data-path="\${esc(acc)}"'));
+    // Every remaining inline handler is a fixed call, with no interpolation.
+    final handlers = RegExp(r'onclick="([^"]*)"').allMatches(page);
+    for (final h in handlers) {
+      expect(h.group(1), isNot(contains(r'${')), reason: h.group(0));
+    }
+
+    // The server side already handles such names: listing and entering work.
+    Directory("${root.path}/L'été 2026").createSync();
+    final (_, _, cookies) = await call('GET', '/?k=ABC234');
+    final session = cookies.where((c) => c.name == 'nexa').toList();
+    final (status, json, _) = await call(
+      'GET',
+      '/api/list?path=${Uri.encodeQueryComponent("L'été 2026")}',
+      cookies: session,
+    );
+    expect(status, HttpStatus.ok);
+    expect(jsonDecode(json)['path'], "L'été 2026");
   });
 }
