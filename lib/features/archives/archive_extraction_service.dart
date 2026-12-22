@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 import '../../core/archives/archive_core.dart';
 import '../../core/archives/archive_safety_policy.dart';
 import '../../core/storage/storage_repository.dart';
@@ -71,21 +70,17 @@ class ArchiveExtractionService {
             parent = dirs[path]!;
           }
           if (!entry.isDirectory) {
-            final source = await session.openEntry(entry),
-                stream = await source.openRead(),
-                // A growable List<int> boxes every byte; BytesBuilder keeps
-                // chunks as-is and joins them once.
-                bytes = BytesBuilder(
-                  copy: false,
-                );
-            await for (final chunk in stream) {
+            final source = await session.openEntry(entry);
+            // Written to disk as it is read: a 500 Mo video in an archive
+            // never has to fit in memory at once.
+            final stream = (await source.openRead()).map((chunk) {
               token.throwIfCancelled();
-              bytes.add(chunk);
-            }
-            final file = await storage.createFile(
+              return chunk;
+            });
+            final file = await storage.createFileFromStream(
               parent,
               parts.last,
-              bytes.takeBytes(),
+              stream,
             );
             created.add(file.uri);
           }

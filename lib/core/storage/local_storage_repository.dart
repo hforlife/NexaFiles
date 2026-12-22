@@ -117,6 +117,30 @@ class LocalStorageRepository implements StorageRepository {
   });
 
   @override
+  Future<StorageEntry> createFileFromStream(
+    Uri parentUri,
+    String name,
+    Stream<List<int>> data,
+  ) => _guard(() async {
+    final target = _freeTarget(parentUri.toFilePath(), name);
+    final file = File(target);
+    final sink = file.openWrite();
+    try {
+      await sink.addStream(data);
+      await sink.flush();
+      await sink.close();
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      if (file.existsSync()) file.deleteSync();
+      rethrow;
+    }
+    _scan([target]);
+    return _entryFor(target)!;
+  });
+
+  @override
   Future<StorageEntry> rename(Uri uri, String name) => _guard(() async {
     final source = uri.toFilePath();
     final target = _freeTarget(p.dirname(source), name);

@@ -89,7 +89,8 @@ class TrashService {
     }
   }
 
-  Future<void> restore(TrashItem item) async {
+  /// Puts [item] back where it was and returns its new location.
+  Future<Uri> restore(TrashItem item) async {
     final target = Uri.parse(item.originalParent),
         names = (await storage.list(
           target,
@@ -102,10 +103,15 @@ class TrashService {
           : '${item.name} ($index)';
       index++;
     }
-    await storage.move(Uri.parse(item.trashUri), target, targetName: name);
+    final restored = await storage.move(
+      Uri.parse(item.trashUri),
+      target,
+      targetName: name,
+    );
     final items = await list()
       ..removeWhere((e) => e.id == item.id);
     await _save(items);
+    return restored.uri;
   }
 
   Future<void> deletePermanently(TrashItem item) async {

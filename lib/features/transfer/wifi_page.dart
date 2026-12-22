@@ -89,12 +89,16 @@ const d=await r.json();crumbs(d.path);const l=$('#list');
 if(!d.entries.length){l.innerHTML='<div class="empty">Dossier vide</div>';return}
 l.innerHTML=d.entries.map(e=>{const full=(d.path?d.path+'/':'')+e.name;const q=encodeURIComponent(full);
 const date=new Date(e.modified).toLocaleDateString('fr-FR');
-return e.dir?`<div class="row dir"><div class="ico">${icon(e.name,1)}</div><div class="name"><a href="#" onclick="load(decodeURIComponent('${q}'));return false">${esc(e.name)}</a></div><div class="meta">${date}</div></div>`
+return e.dir?`<div class="row dir"><div class="ico">${icon(e.name,1)}</div><div class="name"><a href="#" data-path="${esc(full)}">${esc(e.name)}</a></div><div class="meta">${date}</div></div>`
 :`<div class="row file"><div class="ico">${icon(e.name,0)}</div><div class="name"><a href="/api/download?path=${q}">${esc(e.name)}</a></div><div class="meta">${size(e.size)} · ${date}</div><a class="dl" href="/api/download?path=${q}">Télécharger</a></div>`}).join('')}
 function crumbs(path){const parts=path?path.split('/'):[];let acc='';
-let h='<a href="#" onclick="load(\'\');return false">📱 Stockage</a>';
-for(const p of parts){acc+=(acc?'/':'')+p;const q=encodeURIComponent(acc);h+=`<a href="#" onclick="load(decodeURIComponent('${q}'));return false">${esc(p)}</a>`}
+let h='<a href="#" data-path="">📱 Stockage</a>';
+for(const p of parts){acc+=(acc?'/':'')+p;h+=`<a href="#" data-path="${esc(acc)}">${esc(p)}</a>`}
 $('#crumbs').innerHTML=h}
+// Folder links carry their path in data-path (escaped like any attribute):
+// a name with an apostrophe or a quote can never break out into code.
+document.addEventListener('click',e=>{const a=e.target.closest('a[data-path]');
+if(!a)return;e.preventDefault();load(a.dataset.path)});
 function pick(){$('#file').click()}
 $('#file').onchange=e=>{send([...e.target.files]);e.target.value=''};
 function send(files){const dir=cur;let pending=files.length;for(const f of files){const job=document.createElement('div');job.className='job';

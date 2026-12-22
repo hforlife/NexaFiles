@@ -25,6 +25,7 @@ import 'file_operation_service.dart';
 import 'file_tiles.dart';
 import 'files_controller.dart';
 import '../home/home_link.dart';
+import '../library/library_visibility.dart';
 import '../operations/operations_controller.dart';
 
 /// Archives NexaFiles can extract (comic archives included).
@@ -292,6 +293,7 @@ class FileActions {
         ).deleteAll(failed)).succeeded;
       }
     }
+    await LibraryVisibility.hideRemoved(ref, entries);
     await onChanged();
     _message('$moved élément(s) traité(s)');
   }
@@ -326,6 +328,7 @@ class FileActions {
         }
       }
     }
+    await LibraryVisibility.hideRemoved(ref, entries);
     await onChanged();
     return removed;
   }

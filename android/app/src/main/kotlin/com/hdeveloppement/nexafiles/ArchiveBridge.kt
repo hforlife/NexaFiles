@@ -31,12 +31,17 @@ class ArchiveBridge(private val context: Context, messenger: BinaryMessenger) {
     private interface Session : Closeable {
         val entries: List<Map<String, Any?>>
         fun read(name: String): ByteArray
+        /** Streams one entry to [output] without holding it in memory. */
+        fun extractTo(name: String, output: File)
     }
+
+    /** Entries above this size are never read into a byte array (Java heap). */
+    private val maxInMemoryEntry = 32L * 1024 * 1024
 
     class PasswordRequired : Exception("Mot de passe requis")
     class WrongPassword : Exception("Mot de passe incorrect")
 
-    private class RarSession(file: File, private val password: String?) : Session {
+    private inner class RarSession(file: File, private val password: String?) : Session {
         private val archive = try {
             if (password == null) Archive(file) else Archive(file, password)
         } catch (e: com.github.junrar.exception.NotRarArchiveException) {
@@ -61,8 +66,18 @@ class ArchiveBridge(private val context: Context, messenger: BinaryMessenger) {
         override fun read(name: String): ByteArray {
             val header = headers[name] ?: error("Entrée absente")
             if (header.isEncrypted && password == null) throw PasswordRequired()
+            require(header.fullUnpackSize in 0..maxInMemoryEntry) { "Entrée trop volumineuse pour être lue en mémoire" }
             return try {
                 ByteArrayOutputStream().use { out -> archive.extractFile(header, out); out.toByteArray() }
+            } catch (e: Exception) {
+                if (header.isEncrypted) throw WrongPassword() else throw e
+            }
+        }
+        override fun extractTo(name: String, output: File) {
+            val header = headers[name] ?: error("Entrée absente")
+            if (header.isEncrypted && password == null) throw PasswordRequired()
+            try {
+                output.outputStream().buffered().use { out -> archive.extractFile(header, out) }
             } catch (e: Exception) {
                 if (header.isEncrypted) throw WrongPassword() else throw e
             }
@@ -70,7 +85,7 @@ class ArchiveBridge(private val context: Context, messenger: BinaryMessenger) {
         override fun close() = archive.close()
     }
 
-    private class SevenZipSession(file: File, password: String?) : Session {
+    private inner class SevenZipSession(file: File, password: String?) : Session {
         private val seven = try {
             SevenZFile.builder().setFile(file).apply { if (password != null) setPassword(password.toCharArray()) }.get()
         } catch (_: org.apache.commons.compress.PasswordRequiredException) {
@@ -84,20 +99,31 @@ class ArchiveBridge(private val context: Context, messenger: BinaryMessenger) {
             e.contentMethods.any { it.method == org.apache.commons.compress.archivers.sevenz.SevenZMethod.AES256SHA256 }
         }.getOrDefault(false)
         private val locked = password == null
+        // 7z compresses entries together (solid blocks): there is no packed
+        // size per entry. Each one gets its share of the archive, so the
+        // compression-ratio check (zip bombs) applies to the archive as a whole.
+        private val archiveBytes = file.length()
+        private val unpackedBytes = seven.entries.sumOf { maxOf(it.size, 0L) }
         override val entries = seven.entries.map { e ->
-            mapOf("name" to e.name, "size" to e.size, "compressedSize" to e.size,
+            val share = if (unpackedBytes > 0 && e.size > 0) maxOf(1L, (archiveBytes.toDouble() * e.size / unpackedBytes).toLong()) else 0L
+            mapOf("name" to e.name, "size" to e.size, "compressedSize" to share,
                 "directory" to e.isDirectory, "encrypted" to encrypted(e))
         }
         override fun read(name: String): ByteArray {
             val entry = byName[name] ?: error("Entrée absente")
-            require(entry.size in 0..536870912) { "Entrée trop volumineuse" }
-            return try {
-                seven.getInputStream(entry).use { it.readBytes() }
-            } catch (_: org.apache.commons.compress.PasswordRequiredException) {
-                throw PasswordRequired()
-            } catch (e: java.io.IOException) {
-                if (encrypted(entry)) { if (locked) throw PasswordRequired() else throw WrongPassword() } else throw e
-            }
+            require(entry.size in 0..maxInMemoryEntry) { "Entrée trop volumineuse pour être lue en mémoire" }
+            return guarded(entry) { seven.getInputStream(entry).use { it.readBytes() } }
+        }
+        override fun extractTo(name: String, output: File) {
+            val entry = byName[name] ?: error("Entrée absente")
+            guarded(entry) { seven.getInputStream(entry).use { input -> output.outputStream().use { input.copyTo(it, 64 * 1024) } } }
+        }
+        private fun <T> guarded(entry: SevenZArchiveEntry, block: () -> T): T = try {
+            block()
+        } catch (_: org.apache.commons.compress.PasswordRequiredException) {
+            throw PasswordRequired()
+        } catch (e: java.io.IOException) {
+            if (encrypted(entry)) { if (locked) throw PasswordRequired() else throw WrongPassword() } else throw e
         }
         override fun close() = seven.close()
     }
@@ -117,6 +143,9 @@ class ArchiveBridge(private val context: Context, messenger: BinaryMessenger) {
                     main.post { result.error("WRONG_PASSWORD", e.message, null) }
                 } catch (e: Exception) {
                     main.post { result.error("ARCHIVE", e.message ?: "Archive illisible", e.javaClass.name) }
+                } catch (e: OutOfMemoryError) {
+                    // An Error, not an Exception: uncaught it would kill the app.
+                    main.post { result.error("ARCHIVE", "Mémoire insuffisante pour lire cette entrée", e.javaClass.name) }
                 }
             }
         }
@@ -139,6 +168,18 @@ class ArchiveBridge(private val context: Context, messenger: BinaryMessenger) {
             val session = sessions[call.argument<Number>("session")!!.toLong()] ?: error("Archive fermée")
             // Archive readers are not thread-safe; one read at a time per session.
             synchronized(session) { session.read(call.argument<String>("name")!!) }
+        }
+        "extractEntry" -> {
+            val session = sessions[call.argument<Number>("session")!!.toLong()] ?: error("Archive fermée")
+            val output = File(call.argument<String>("output")!!)
+            output.parentFile?.mkdirs()
+            try {
+                synchronized(session) { session.extractTo(call.argument<String>("name")!!, output) }
+            } catch (e: Throwable) {
+                output.delete()
+                throw e
+            }
+            output.length()
         }
         "close" -> {
             sessions.remove(call.argument<Number>("session")!!.toLong())?.let { synchronized(it) { it.close() } }

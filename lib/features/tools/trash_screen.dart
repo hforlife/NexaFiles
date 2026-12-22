@@ -6,6 +6,7 @@ import '../../core/trash/trash_service.dart';
 import '../../shared/formatters.dart';
 import '../../shared/widgets/empty_state.dart';
 import '../../shared/widgets/nexa_ui.dart';
+import '../library/library_visibility.dart';
 
 class TrashScreen extends ConsumerStatefulWidget {
   const TrashScreen({super.key});
@@ -170,7 +171,9 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
   }
 
   Future<void> _action(String action, TrashItem item) async {
-    if (action == 'restore') await service.restore(item);
+    if (action == 'restore') {
+      await LibraryVisibility.showRestored(ref, await service.restore(item));
+    }
     if (action == 'delete') {
       final yes = await _confirm('Supprimer définitivement « ${item.name} » ?');
       if (yes) await service.deletePermanently(item);

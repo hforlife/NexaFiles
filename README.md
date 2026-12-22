@@ -50,7 +50,10 @@ Flutter 3.38.10 est la version la plus récente qui fonctionne sur
 **macOS 13** : à partir de la 3.41, Flutter exige macOS 14. Sur un Mac à jour,
 une version plus récente de Flutter peut être utilisée.
 
-Chaîne Android : Gradle 8.14, AGP 8.11.1, Kotlin 2.2.20.
+Chaîne Android : Gradle 8.14, AGP 8.11.1, Kotlin 2.2.20. Gradle 8.14 ne
+fonctionne pas avec Java 25 (celui d'Android Studio récent) : pointez Flutter
+vers un JDK 17 ou 21, par exemple
+`flutter config --jdk-dir=/usr/lib/jvm/java-17-openjdk-amd64`.
 
 ## Démarrage
 
@@ -109,7 +112,7 @@ Les fichiers `lotN_*_test.dart` suivent les lots de développement.
 
 ## État du projet
 
-- Les lots 1 à 8 sont terminés côté code : analyse propre et 101 tests verts.
+- Les lots 1 à 8 sont terminés côté code : analyse propre et 138 tests verts.
 - **À faire** : premier build Android avec le NDK, puis vérification sur un
   appareil des parties natives non couvertes par les tests (pagination EPUB,
   PDF via PDFium, lecteur vidéo, catégories MediaStore, permission).

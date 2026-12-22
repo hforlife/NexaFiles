@@ -51,6 +51,14 @@ abstract interface class StorageRepository {
   Future<StorageEntry?> get(Uri uri);
   Future<StorageEntry> createDirectory(Uri parentUri, String name);
   Future<StorageEntry> createFile(Uri parentUri, String name, Uint8List bytes);
+
+  /// Writes [data] chunk by chunk, so large files never sit in memory.
+  /// A partial file is removed when the stream fails or is cancelled.
+  Future<StorageEntry> createFileFromStream(
+    Uri parentUri,
+    String name,
+    Stream<List<int>> data,
+  );
   Future<StorageEntry> rename(Uri uri, String name);
   Future<StorageEntry> copy(
     Uri sourceUri,
